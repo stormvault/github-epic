@@ -1,0 +1,87 @@
+name: PR Super-Issue & Sub-Issue Priority Gate
+
+"on":
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+      - unlocked
+      - labeled
+      - unlabeled
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull Request number to validate"
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: pr-super-issue-gate-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  validate-pr-governance:
+    name: Verify Super-Issue, Sub-Issues & Queue Order (P1..Pn, FIFO)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository with full Git history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Explicitly fetch main and PR head ref
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if [ "${BASE_REF}" != "main" ]; then
+            git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          fi
+          git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-${PR_NUMBER}"
+
+      - name: Validate linked Super-Issue, labels, and queue order (P<n>, FIFO)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: |
+          # Run the canonical validator from origin/main whenever it exists so
+          # no PR branch can tamper with its own governance validation script.
+          VALIDATOR="tools/github_issue_governance.py"
+          if git cat-file -e "origin/main:tools/github_issue_governance.py" 2>/dev/null; then
+            VALIDATOR="${RUNNER_TEMP}/github_issue_governance_main.py"
+            git show "origin/main:tools/github_issue_governance.py" > "${VALIDATOR}"
+          fi
+          python3 -E "${VALIDATOR}" validate-pr \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pr "${PR_NUMBER}" \
+            --main-branch "main"
+
+  unit-tests:
+    name: Unit Test Suite (Python stdlib)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run automated unit tests
+        run: python3 -E -m unittest discover -s tests -v
