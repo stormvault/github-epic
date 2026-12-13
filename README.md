@@ -1,6 +1,6 @@
 # GitHub Epic (`github-epic`)
 
-Deterministic, revertable Git and GitHub CLI (`gh`) state machine for decomposing engineering objectives into a flat GitHub Super-Issue hierarchy with native metadata and status lifecycle transitions, auto-assignment, strict `P1..Pn` + FIFO pull request execution, and CI governance gates.
+Deterministic, revertable Git and GitHub CLI (`gh`) state machine for decomposing engineering objectives into a flat GitHub Super-Issue hierarchy with native metadata and status lifecycle transitions, auto-assignment, strict `P0..Pn` + FIFO pull request execution, and CI governance gates.
 
 Invoked via `/github-epic` or `@github-epic` (see [SKILL.md](SKILL.md)).
 
@@ -36,10 +36,10 @@ Optional GitHub token scopes for extra features:
 
 1. Auto-assign every assignable GitHub resource to `@me`. Super-issues, sub-issues, leaf PRs, final PRs, and draft PRs are assigned to the currently authenticated GitHub user (`--assignee @me` or `epic-ctl.sh assign-self <num>`). Milestones, Labels, Branches, Tags, Releases, Comments, Projects v2 boards, and Issue relationship links do not accept assignees (`Assignable` in GitHub's GraphQL schema covers only `Issue` and `PullRequest`). Pull request reviewers are separate from assignees, and GitHub forbids self-review on your own PRs. CI enforces at least one assignee on governed issues and PRs by default (bypassable with `--no-require-assignee`).
 2. Super-issue labels and ownership: every root epic issue carries `super-issue`, `epic-esque`, and `wow`, and owns at least one native sub-issue before any PR is validated.
-3. Sub-issue labels and authoritative `P1..Pn` priority: every sub-issue under a super-issue carries `sub-issue`, `issue`, `work`, and exactly one integer priority label (`P1`, `P2`, `P3`, ..., `P<n>`). `P1..Pn` labels remain mandatory and authoritative for deterministic FIFO ordering and CI gating; the native `Priority` Issue Field complements them and never replaces them.
+3. Sub-issue labels and authoritative `P0..Pn` priority: every sub-issue under a super-issue carries `sub-issue`, `issue`, `work`, and exactly one integer priority label (`P0`, `P1`, `P2`, ..., `P<n>`, matching `^P(0|[1-9][0-9]*)$` where `P0` is highest priority; leading zeros such as `P00` and `P01` are rejected). `P0..Pn` labels remain mandatory and authoritative for deterministic FIFO ordering and CI gating; the native `Priority` Issue Field complements them and never replaces them.
 4. Zero nested sub-issues: decomposition is strictly flat (`depth = 1`). Never create a sub-issue under another sub-issue, and never attach a parent to a super-issue.
 5. Fork-of-main topology: never open leaf sub-issue PRs directly against the default branch. Fork `epic/<super_num>-<kebab-slug>` from the default branch, cut each `issue/<sub_num>-<sub-slug>` branch from the advancing tip of `epic/<super_num>-<kebab-slug>`, and merge leaf PRs into `epic/<super_num>-<kebab-slug>` (`--merge-method rebase` default, or `--merge-method squash`).
-6. Strict `P1..Pn` + FIFO order and dependency consistency: process open sub-issues in ascending `(int(P<n>), created_at, number)` order. Native `blocked by` / `blocking` dependencies must never invert sibling FIFO order within a super-issue, and leaf PRs cannot merge while any `blocked by` issue remains open.
+6. Strict `P0..Pn` + FIFO order and dependency consistency: process open sub-issues in ascending `(int(P<n>), created_at, number)` order (`P0` highest). Native `blocked by` / `blocking` dependencies must never invert sibling FIFO order within a super-issue, and leaf PRs cannot merge while any `blocked by` issue remains open.
 7. Forbidden metadata and links: never set `Target date` on any issue (`epic-ctl.sh set-field` rejects `Target date` case-insensitively on both native Issue Fields and the Projects v2 fallback), and never create or link `security alert` relationships (`epic-ctl.sh link` rejects `security-alert` and `security_alert`).
 
 ### Canonical labels
@@ -47,7 +47,9 @@ Optional GitHub token scopes for extra features:
 | Role | Required labels | Forbidden labels |
 | --- | --- | --- |
 | Super-Issue (`depth = 0`) | `super-issue`, `epic-esque`, `wow` | `sub-issue`, `issue`, `work`, `P<n>` |
-| Sub-Issue (`depth = 1`) | `sub-issue`, `issue`, `work`, and exactly one `P<n>` | `super-issue`, `epic-esque`, `wow` |
+| Sub-Issue (`depth = 1`) | `sub-issue`, `issue`, `work`, and exactly one `P0..Pn` (`^P(0|[1-9][0-9]*)$`) | `super-issue`, `epic-esque`, `wow` |
+
+`epic-ctl.sh preflight` bootstraps 9 canonical labels: the 6 hierarchy markers (`super-issue`, `epic-esque`, `wow`, `sub-issue`, `issue`, `work`) plus 3 priority tiers (`P0` `#B60205` highest, `P1` `#D93F0B` high, `P2` `#FBCA04` standard). Higher-numbered tiers (`P3+`) are created on demand by `add-sub` with color `#1D76DB` without clobbering `P0`-`P2`. Leading-zero labels such as `P00` and `P01` are rejected.
 
 ## Native GitHub metadata, relationships, and statuses
 
@@ -64,7 +66,7 @@ Issue Fields are owner-scoped (Organization or User, inherited by every reposito
 
 | Field | Values | Lifecycle rule |
 | --- | --- | --- |
-| `Priority` | `Urgent`, `High`, `Medium`, `Low` | Complements `P1..Pn` labels (never replaces them). Default mapping: `P1` -> `Urgent` (fallback `High`), `P2` and super-issues -> `High`, `P3` -> `Medium`, `P4+` -> `Low`. Overridable with `--priority-field`. |
+| `Priority` | `Urgent`, `High`, `Medium`, `Low` | Complements `P0..Pn` labels (never replaces them). Default mapping: `P0` -> `Urgent` (fallback `High`), `P1` and super-issues -> `High`, `P2` -> `Medium`, `P3+` -> `Low`. Overridable with `--priority-field`. |
 | `Start date` | `YYYY-MM-DD` (UTC) | Set automatically to `<now>` UTC on creation. |
 | `Target date` | Forbidden | Never set; blocked case-insensitively by `epic-ctl.sh set-field` across native Issue Fields and Projects v2. |
 | `Effort` (fallback `Estimate`) | `High`, `Medium`, `Low` | Set only post-completion via `complete-sub --effort`, `complete-epic --effort`, or `set-effort`. |
@@ -106,11 +108,11 @@ Compute-cost reporting is disabled by default (`EPIC_COMPUTE_COST` unset, empty,
 ```mermaid
 flowchart LR
     M["default branch (e.g. main)"] -->|"1. create-super (Todo)"| E["epic/N-slug"]
-    E -->|"2. start-sub (In progress)"| S1["issue/A-task-1 (P1, 1st FIFO)"]
+    E -->|"2. start-sub (In progress)"| S1["issue/A-task-1 (P0, 1st FIFO)"]
     S1 -->|"open-leaf-pr (In review, Dev link) -> complete-sub (Done)"| E
-    E -->|"3. pull and branch after #A Done"| S2["issue/B-task-2 (P1, 2nd FIFO)"]
+    E -->|"3. pull and branch after #A Done"| S2["issue/B-task-2 (P0, 2nd FIFO)"]
     S2 -->|"open-leaf-pr -> complete-sub (Done)"| E
-    E -->|"4. pull and branch after #B Done"| S3["issue/C-task-3 (P2)"]
+    E -->|"4. pull and branch after #B Done"| S3["issue/C-task-3 (P1)"]
     S3 -->|"open-leaf-pr -> complete-sub (Done)"| E
     E -->|"5. open-final-pr (Closes #N, 0 open subs) -> complete-epic (Done)"| M
 ```
@@ -127,10 +129,10 @@ EPIC_CTL="${EPIC_CTL:-$HOME/.gemini/config/skills/github-epic/scripts/epic-ctl.s
 
 | Subcommand | Signature | Purpose |
 | --- | --- | --- |
-| `preflight` | `preflight [--ensure-fields]` | Verify clean tree and `gh` auth, log `@me`, pull default branch, bootstrap canonical labels, optionally create missing native owner Issue Fields (`--ensure-fields` or `EPIC_AUTO_ENABLE_FIELDS=1`), and probe repo capabilities |
+| `preflight` | `preflight [--ensure-fields]` | Verify clean tree and `gh` auth, log `@me`, pull default branch, bootstrap 9 canonical labels (including `P0`-`P2`), optionally create missing native owner Issue Fields (`--ensure-fields` or `EPIC_AUTO_ENABLE_FIELDS=1`), and probe repo capabilities |
 | `bootstrap-fields` | `bootstrap-fields [--best-effort]` | Create missing native owner Issue Fields (`Priority`, `Effort`, `Start date`; never `Target date`) via `createIssueField`; prints scope guidance and exits non-zero on auth failure unless `--best-effort` is passed |
 | `create-super` | `create-super "<title>" "<slug>" ["<body>"] [--type Feature\|Task\|Bug] [--priority-field Urgent\|High\|Medium\|Low] [--status Todo\|Backlog] [--blocked-by <csv>] [--blocking <csv>] [--relates-to <csv>]` | Create root super-issue (`@me`, `Feature`, `High`, `Start date`, status after assignment), push `epic/<num>-<slug>`, print `<num>` |
-| `add-sub` | `add-sub <super_num> <P1..Pn> "<title>" ["<body>"] [--type Task\|Bug\|Feature] [--priority-field Urgent\|High\|Medium\|Low] [--status Todo\|Backlog] [--blocked-by <csv>] [--blocking <csv>] [--relates-to <csv>]` | Create flat `depth=1` sub-issue (`@me`, `Task`, `P<n>` label + mapped `Priority`, `Start date`, sibling FIFO blocker guard, status after assignment, 1s FIFO spacing), print `<sub_num>` |
+| `add-sub` | `add-sub <super_num> <P0..Pn> "<title>" ["<body>"] [--type Task\|Bug\|Feature] [--priority-field Urgent\|High\|Medium\|Low] [--status Todo\|Backlog] [--blocked-by <csv>] [--blocking <csv>] [--relates-to <csv>]` | Create flat `depth=1` sub-issue (`@me`, `Task`, `P0..Pn` label with on-demand `P3+` creation + mapped `Priority`, `Start date`, sibling FIFO blocker guard, status after assignment, 1s FIFO spacing), print `<sub_num>` |
 | `next` | `next <super_num>` | Paginate all sub-issues across pages and globally sort open children by `(int(P<n>), created_at, number)`, warn on stderr if head has open blockers, print `<sub_num>` or `NONE` |
 | `start-sub` | `start-sub <super_num> <sub_num> <slug>` | Verify clean tree, FIFO head, and zero open blockers; sync `epic/*`; cut and link `issue/<sub_num>-<slug>` via `gh issue develop`; assign `@me`; set epic and sub-issue to `In progress` |
 | `open-leaf-pr` | `open-leaf-pr <super_num> <sub_num> "<conventional_title>" ["<body>"] [--draft]` | Validate branch and title, add `Super-Issue` and `Implements` refs if missing, push branch, open PR into `epic/*` with `--assignee @me`, link Development sidebar via `addCloseIssueReferences`, set `In review` (unless `--draft`), print `<pr_num>` |
@@ -153,7 +155,7 @@ Example active-execution sequence:
 ```bash
 "${EPIC_CTL}" preflight
 EPIC_NUM=$("${EPIC_CTL}" create-super "feat(auth): add token rotation" "auth-token-rotation" "Epic plan.")
-SUB_NUM=$("${EPIC_CTL}" add-sub "${EPIC_NUM}" "P1" "feat(auth): rotate refresh keys" "Scoped task.")
+SUB_NUM=$("${EPIC_CTL}" add-sub "${EPIC_NUM}" "P0" "feat(auth): rotate refresh keys" "Scoped task.")
 "${EPIC_CTL}" start-sub "${EPIC_NUM}" "${SUB_NUM}" "rotate-refresh-keys"
 # implement, test, and commit on issue/<SUB_NUM>-rotate-refresh-keys
 PR_NUM=$("${EPIC_CTL}" open-leaf-pr "${EPIC_NUM}" "${SUB_NUM}" "feat(auth): rotate refresh keys (#${SUB_NUM})")
@@ -208,9 +210,9 @@ When creating a GitHub epic and sub-issues without implementing code, choose `Ba
 
 ### Active execution (Phases 0-4)
 
-* Phase 0 (Preflight and label bootstrap): verify clean working tree and `gh auth status`, sync default branch, bootstrap labels, optionally create missing native owner Issue Fields (`--ensure-fields` or `EPIC_AUTO_ENABLE_FIELDS=1`), and probe repo capabilities with `epic-ctl.sh preflight`.
+* Phase 0 (Preflight and label bootstrap): verify clean working tree and `gh auth status`, sync default branch, bootstrap the 9 canonical labels (`super-issue`, `epic-esque`, `wow`, `sub-issue`, `issue`, `work`, `P0`, `P1`, `P2`), optionally create missing native owner Issue Fields (`--ensure-fields` or `EPIC_AUTO_ENABLE_FIELDS=1`), and probe repo capabilities with `epic-ctl.sh preflight`.
 * Phase 1 (Audit, super-issue, and fork): audit the codebase and run `create-super` to open `#<EPIC_NUM>` (`Todo`, `@me`, `Feature`, `High`, `Start date`) and push `epic/<EPIC_NUM>-<slug>`.
-* Phase 2 (Flat priority-ranked sub-issues): run `add-sub` sequentially in exact intended `[P1..Pn, created_at]` order (`Todo`, `@me`, `Task`, mapped `Priority`, `Start date`, native `parent` link) and update the parent super-issue checklist.
+* Phase 2 (Flat priority-ranked sub-issues): run `add-sub` sequentially in exact intended `[P0..Pn, created_at]` order (`Todo`, `@me`, `Task`, mapped `Priority`, `Start date`, native `parent` link) and update the parent super-issue checklist.
 * Phase 3 (Priority-FIFO execution loop): loop on `next "${EPIC_NUM}"` until `NONE`. For each head-of-queue `#<SUB_NUM>`, run `start-sub` (`In progress` + `gh issue develop`), implement and verify locally, run `open-leaf-pr` (`--assignee @me` + `addCloseIssueReferences` Development link + `In review`), and run `complete-sub` (watch checks, confirm Development link before and after merge, merge with `--merge-method rebase` default or `--merge-method squash` and `--delete-branch`, set optional post-completion `Effort`, post opt-in compute-cost comment when `EPIC_COMPUTE_COST` or `--compute-cost` is enabled, transition to `Done`).
 * Phase 4 (Final integration PR, human gate): verify `epic/<EPIC_NUM>-<slug>` is up to date with the default branch and passes end-to-end tests, then run `open-final-pr ... --draft` (`--assignee @me`, `Closes #<EPIC_NUM>`, Development link, `In review` when ready). Leave final merge to the human reviewer, then finish with `complete-epic` (verify Development link, merge with `--merge-method rebase` default or `--merge-method squash` and `--delete-branch`, optional rollup `Effort`, opt-in compute-cost comment, transition to `Done`, sync default branch).
 
@@ -234,7 +236,7 @@ Rebase any active `issue/<SUB_NUM>-<sub-slug>` branch onto the updated `epic/<EP
 
 Runs on `issues` lifecycle events (including `typed`, `untyped`, `assigned`, and `unassigned`), a 6-hour schedule (`0 */6 * * *`) to conserve Actions minutes while catching drift, and `workflow_dispatch`. Uses least-privilege `issues: read` alongside `contents: read`, `pull-requests: read`, and `actions: write`:
 
-* Validates super-issue and sub-issue label sets, rejects mixed markers, enforces canonical Issue Types (`Task`, `Bug`, or `Feature`) via `--require-issue-type` by default, and requires `>= 1` assignee on governed issues (unless `--no-require-assignee` is passed).
+* Validates super-issue and sub-issue label sets (including `P0..Pn` matching `^P(0|[1-9][0-9]*)$`, rejecting leading zeros such as `P00` and `P01`), rejects mixed markers, enforces canonical Issue Types (`Task`, `Bug`, or `Feature`) via `--require-issue-type` by default, and requires `>= 1` assignee on governed issues (unless `--no-require-assignee` is passed).
 * Fails if a super-issue has a parent or if a sub-issue owns child sub-issues (`depth > 1`).
 * Detects intra-epic sibling FIFO priority-inversion deadlocks when an open sub-issue is `blocked by` an open sibling that sorts later in `(int(P<n>), created_at, number)` order.
 * Caches per-run lookups so each issue is audited once, and retries native parent linking only for the triggering issue on `issues` events.
@@ -247,7 +249,7 @@ Runs on `pull_request` events (including `assigned` and `unassigned`) and `workf
 * Resolves the repository default branch from `github.event.repository.default_branch` (falling back to `main`) and uses shallow `fetch-depth: 1` plus a single-ref fetch of the default branch.
 * Canonical validator protection and rolling-upgrade safety: loads `origin/<default_branch>:tools/github_issue_governance.py` whenever present so PR branches cannot weaken their own gate checks, then probes `validate-pr --help` before appending `--require-issue-type` and `--allow-non-epic-prs` so upgrade PRs running against an older default branch never crash `argparse`.
 * Default strict flags: enables `--require-issue-type` (requiring `Task`, `Bug`, or `Feature` on governed super-issues and sub-issues) and `--allow-non-epic-prs` (passing Dependabot or routine maintenance PRs whose head branch does not start with `epic/` or `issue/` and whose base branch does not start with `epic/` while keeping strict validation on all `epic/*` and `issue/*` PRs).
-* Leaf PRs (`issue/*` -> `epic/*`): require `>= 1` assignee (unless `--no-require-assignee`), `Super-Issue: #<super_num>`, `Implements #<sub_num>`, Conventional Commit title ending in `(#<sub_num>)`, zero open `blocked by` dependencies on `#<sub_num>`, branch ahead of and not behind `epic/*`, `epic/*` not behind the default branch, and `#<sub_num>` at index `0` of `(int(P<n>), created_at, number)`.
+* Leaf PRs (`issue/*` -> `epic/*`): require `>= 1` assignee (unless `--no-require-assignee`), `Super-Issue: #<super_num>`, `Implements #<sub_num>`, Conventional Commit title ending in `(#<sub_num>)`, zero open `blocked by` dependencies on `#<sub_num>`, branch ahead of and not behind `epic/*`, `epic/*` not behind the default branch, and `#<sub_num>` at index `0` of `(int(P<n>), created_at, number)` (`P0..Pn`, FIFO).
 * Final integration PRs (`epic/*` -> `<default_branch>`): require `>= 1` assignee, `Super-Issue: #<super_num>`, `Closes #<super_num>`, Conventional Commit title ending in `(#<super_num>)`, `ahead_by >= 1` and `behind_by == 0` relative to the default branch, at least one sub-issue under `#<super_num>`, and zero open sub-issues. Passes for both draft and ready-for-review PRs.
 * Unit test and script check job (`unit-tests`): runs `python3 -B -E -m unittest discover -s tests -v`, `bash -n` and optional `shellcheck` on `scripts/epic-ctl.sh`, and `bash tests/test_epic_ctl.sh`.
 

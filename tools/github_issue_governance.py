@@ -3,10 +3,10 @@
 
 Enforces the repository governance invariants for `github-epic`:
 1. Super-issues carry `super-issue`, `epic-esque`, `wow` and >= 1 sub-issue on PRs.
-2. Sub-issues carry `sub-issue`, `issue`, `work`, and exactly one `P<n>` label.
+2. Sub-issues carry `sub-issue`, `issue`, `work`, and exactly one `P<n>` (`P0..Pn`) label.
 3. Strictly flat hierarchy (depth = 1): no sub-issues under sub-issues.
 4. Fork-of-Main topology (`issue/*` -> `epic/*`, and `epic/*` -> `<default_branch>`).
-5. Strict ascending `P1..Pn` priority and FIFO `created_at` execution order.
+5. Strict ascending `P0..Pn` priority (`P0` highest) and FIFO `created_at` execution order.
 6. Auto-assignee enforcement (>= 1 assignee on governed issues & PRs by default).
 7. Native `blocked_by` dependency guard on leaf PRs & intra-epic deadlock detection.
 8. Optional GitHub Issue Type validation (`--require-issue-type`) and optional
@@ -32,7 +32,7 @@ SUPER_LABELS: frozenset[str] = frozenset({"super-issue", "epic-esque", "wow"})
 SUB_LABELS: frozenset[str] = frozenset({"sub-issue", "issue", "work"})
 VALID_ISSUE_TYPES: frozenset[str] = frozenset({"Task", "Bug", "Feature"})
 
-PRIORITY_RE = re.compile(r"^P([1-9][0-9]*)$")
+PRIORITY_RE = re.compile(r"^P(0|[1-9][0-9]*)$")
 EPIC_BRANCH_RE = re.compile(r"^epic/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
 ISSUE_BRANCH_RE = re.compile(r"^issue/([1-9][0-9]*)-([a-z0-9]+(?:-[a-z0-9]+)*)$")
 
@@ -302,17 +302,17 @@ def extract_labels(issue: dict[str, Any]) -> set[str]:
 
 
 def extract_priority_labels(labels: set[str]) -> list[str]:
-    """Return sorted `P<n>` labels present in `labels`."""
+    """Return sorted `P0..Pn` priority labels present in `labels`."""
     matched = [lbl for lbl in labels if PRIORITY_RE.match(lbl)]
     return sorted(matched, key=lambda lbl: int(lbl[1:]))
 
 
 def parse_priority_rank(labels: set[str], issue_num: int) -> int:
-    """Validate and return the integer priority rank for a sub-issue."""
+    """Validate and return the integer priority rank (`0` for `P0`, `1` for `P1`, ...) for a sub-issue."""
     p_labels = extract_priority_labels(labels)
     if len(p_labels) != 1:
         raise GovernanceError(
-            f"Sub-issue #{issue_num} must carry exactly one P<n> priority label; "
+            f"Sub-issue #{issue_num} must carry exactly one P<n> (P0..Pn) priority label; "
             f"found {p_labels or 'none'}."
         )
     return int(p_labels[0][1:])
@@ -519,7 +519,7 @@ def validate_intra_epic_deadlocks(
 
     If open sub-issue `#A` is `blocked_by` open sibling `#B` (in the same
     super-issue) AND `#B` sorts AFTER `#A` in FIFO `(int(P<n>), created_at, number)`
-    order, neither issue can legally merge first.
+    order (`P0..Pn`, where `P0` is highest), neither issue can legally merge first.
     """
     open_queue = sort_open_sub_issues_fifo(sub_issues)
     if len(open_queue) < 2:
@@ -847,7 +847,7 @@ def validate_required_ref(
 
 
 def sort_open_sub_issues_fifo(sub_issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return open sub-issues sorted by `(P<n> asc, created_at asc, number asc)`."""
+    """Return open sub-issues sorted by `(P<n> asc, created_at asc, number asc)` (`P0..Pn`, `P0` highest)."""
     open_subs = [s for s in sub_issues if s.get("state") == "open"]
     return sorted(
         open_subs,
@@ -1104,7 +1104,7 @@ def cmd_validate_pr(
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Enforce GitHub Super-Issue hierarchy and Priority-FIFO PR gates."
+        description="Enforce GitHub Super-Issue hierarchy and Priority-FIFO (P0..Pn) PR gates."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1137,7 +1137,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Require governed issues to have a canonical Issue Type (Task, Bug, Feature)",
     )
 
-    p_pr = sub.add_parser("validate-pr", help="Validate PR topology and FIFO gate")
+    p_pr = sub.add_parser("validate-pr", help="Validate PR topology and P0..Pn FIFO gate")
     p_pr.add_argument("--repo", required=True, help="Repository owner/name")
     p_pr.add_argument("--pr", required=True, type=int, help="Pull Request number")
     p_pr.add_argument("--main-branch", default="main", help="Default repository branch")
