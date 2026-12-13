@@ -172,9 +172,9 @@ class GovernanceTests(unittest.TestCase):
         client.add_issue(
             make_issue(
                 2,
-                ["sub-issue", "issue", "work", "P1"],
+                ["sub-issue", "issue", "work", "P0"],
                 created_at="2026-11-18T12:00:01Z",
-                body="Super-Issue: #1\n\nFirst P1 task.",
+                body="Super-Issue: #1\n\nFirst P0 task.",
                 issue_type="Task" if with_types else None,
             ),
             parent_num=1,
@@ -182,9 +182,9 @@ class GovernanceTests(unittest.TestCase):
         client.add_issue(
             make_issue(
                 3,
-                ["sub-issue", "issue", "work", "P1"],
+                ["sub-issue", "issue", "work", "P0"],
                 created_at="2026-11-18T12:00:02Z",
-                body="Super-Issue: #1\n\nSecond P1 task.",
+                body="Super-Issue: #1\n\nSecond P0 task.",
                 issue_type="Bug" if with_types else None,
             ),
             parent_num=1,
@@ -192,9 +192,9 @@ class GovernanceTests(unittest.TestCase):
         client.add_issue(
             make_issue(
                 4,
-                ["sub-issue", "issue", "work", "P2"],
+                ["sub-issue", "issue", "work", "P1"],
                 created_at="2026-11-18T12:00:03Z",
-                body="Super-Issue: #1\n\nP2 task.",
+                body="Super-Issue: #1\n\nP1 task.",
                 issue_type="Task" if with_types else None,
             ),
             parent_num=1,
@@ -277,7 +277,7 @@ class GovernanceTests(unittest.TestCase):
 
     def test_enforce_issues_rejects_missing_sub_label(self) -> None:
         client = self._seed_standard_epic()
-        client.issues[2] = make_issue(2, ["sub-issue", "issue", "P1"], body="Super-Issue: #1")
+        client.issues[2] = make_issue(2, ["sub-issue", "issue", "P0"], body="Super-Issue: #1")
         with self.assertRaisesRegex(gov.GovernanceError, "missing required labels"):
             gov.cmd_enforce_issues(
                 client,  # type: ignore[arg-type]
@@ -306,11 +306,77 @@ class GovernanceTests(unittest.TestCase):
     def test_enforce_issues_rejects_multiple_priority_labels(self) -> None:
         client = self._seed_standard_epic()
         client.issues[2] = make_issue(
-            2, ["sub-issue", "issue", "work", "P1", "P2"], body="Super-Issue: #1"
+            2, ["sub-issue", "issue", "work", "P0", "P1"], body="Super-Issue: #1"
         )
         with self.assertRaisesRegex(gov.GovernanceError, "exactly one P<n>"):
             gov.cmd_enforce_issues(
                 client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+
+    def test_priority_label_parsing_accepts_p0_through_pn_and_rejects_leading_zeros(self) -> None:
+        extracted = gov.extract_priority_labels(
+            {"P10", "P2", "P0", "P1", "P00", "P01", "P010", "P-1", "P", "p0", "work"}
+        )
+        self.assertEqual(extracted, ["P0", "P1", "P2", "P10"])
+
+        rank_p0 = gov.parse_priority_rank({"sub-issue", "issue", "work", "P0"}, 2)
+        self.assertEqual(rank_p0, 0)
+        self.assertEqual(
+            gov.parse_priority_rank({"sub-issue", "issue", "work", "P10"}, 2), 10
+        )
+
+        # Leading-zero and malformed priority labels must be rejected as invalid
+        for bad_label in ("P00", "P01", "P010", "P-1", "p0"):
+            with self.subTest(bad_label=bad_label):
+                client = self._seed_standard_epic()
+                client.issues[2] = make_issue(
+                    2,
+                    ["sub-issue", "issue", "work", bad_label],
+                    body="Super-Issue: #1",
+                )
+                with self.assertRaisesRegex(gov.GovernanceError, "exactly one P<n>"):
+                    gov.cmd_enforce_issues(
+                        client,  # type: ignore[arg-type]
+                        self.REPO,
+                        "workflow_dispatch",
+                        None,
+                        rerun_open_prs=False,
+                        retry_delay_s=0.0,
+                    )
+
+        # Super-issue carrying P0 is rejected by both label validation and issue audit
+        with self.assertRaisesRegex(
+            gov.GovernanceError, r"forbidden sub-issue/priority labels: \['P0'\]"
+        ):
+            gov.validate_super_issue_labels({"super-issue", "epic-esque", "wow", "P0"}, 1)
+
+        client_super_p0 = self._seed_standard_epic()
+        client_super_p0.issues[1] = make_issue(
+            1, ["super-issue", "epic-esque", "wow", "P0"]
+        )
+        with self.assertRaisesRegex(
+            gov.GovernanceError, r"mixes super-issue and sub-issue markers"
+        ):
+            gov.cmd_enforce_issues(
+                client_super_p0,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+
+        # Standalone issue carrying only P0 is still detected as governed sub-issue
+        client_bare_p0 = self._seed_standard_epic()
+        client_bare_p0.add_issue(make_issue(50, ["P0"]), parent_num=None)
+        with self.assertRaisesRegex(gov.GovernanceError, "Sub-issue #50 is missing required labels"):
+            gov.cmd_enforce_issues(
+                client_bare_p0,  # type: ignore[arg-type]
                 self.REPO,
                 "workflow_dispatch",
                 None,
@@ -323,7 +389,7 @@ class GovernanceTests(unittest.TestCase):
         client.add_issue(
             make_issue(
                 5,
-                ["sub-issue", "issue", "work", "P1"],
+                ["sub-issue", "issue", "work", "P0"],
                 created_at="2026-11-18T12:00:05Z",
                 body="Super-Issue: #2",
             ),
@@ -443,11 +509,11 @@ class GovernanceTests(unittest.TestCase):
         with self.assertRaisesRegex(gov.GovernanceError, "Priority-FIFO gate violation"):
             gov.cmd_validate_pr(client, self.REPO, 11, "main")  # type: ignore[arg-type]
 
-    def test_validate_pr_rejects_cross_tier_priority_even_if_p2_created_earlier(self) -> None:
+    def test_validate_pr_rejects_cross_tier_priority_even_if_p1_created_earlier(self) -> None:
         client = self._seed_standard_epic()
-        # Make P2 (#4) have an EARLIER created_at timestamp than P1 (#2)
+        # Make P1 (#4) have an EARLIER created_at timestamp than P0 (#2)
         client.issues[4]["created_at"] = "2026-11-18T11:00:00Z"
-        client.branches["issue/4-p2-task"] = "sha-leaf-4"
+        client.branches["issue/4-p1-task"] = "sha-leaf-4"
         client.comparisons[("sha-epic", "sha-leaf-4")] = {
             "status": "ahead",
             "ahead_by": 1,
@@ -461,10 +527,102 @@ class GovernanceTests(unittest.TestCase):
             "body": "Super-Issue: #1\nImplements #4",
             "assignees": [{"login": "octocat"}],
             "base": {"ref": "epic/1-ci-governance", "sha": "sha-epic"},
-            "head": {"ref": "issue/4-p2-task", "sha": "sha-leaf-4"},
+            "head": {"ref": "issue/4-p1-task", "sha": "sha-leaf-4"},
         }
-        with self.assertRaisesRegex(gov.GovernanceError, "Priority-FIFO gate violation"):
+        with self.assertRaisesRegex(
+            gov.GovernanceError, r"Priority-FIFO gate violation: #4 cannot merge before queued head #2"
+        ):
             gov.cmd_validate_pr(client, self.REPO, 12, "main")  # type: ignore[arg-type]
+
+    def test_sort_open_sub_issues_fifo_p0_through_pn_and_tie_breaking(self) -> None:
+        subs = [
+            make_issue(10, ["sub-issue", "issue", "work", "P10"], created_at="2026-11-18T09:00:00Z"),
+            make_issue(8, ["sub-issue", "issue", "work", "P2"], created_at="2026-11-18T10:00:00Z"),
+            make_issue(6, ["sub-issue", "issue", "work", "P1"], created_at="2026-11-18T10:30:00Z"),
+            make_issue(7, ["sub-issue", "issue", "work", "P0"], created_at="2026-11-18T12:00:02Z"),
+            make_issue(5, ["sub-issue", "issue", "work", "P0"], created_at="2026-11-18T12:00:01Z"),
+            make_issue(3, ["sub-issue", "issue", "work", "P0"], created_at="2026-11-18T12:00:01Z"),
+            make_issue(
+                2,
+                ["sub-issue", "issue", "work", "P0"],
+                state="closed",
+                created_at="2026-11-18T12:00:00Z",
+            ),
+        ]
+        ordered_nums = [int(s["number"]) for s in gov.sort_open_sub_issues_fifo(subs)]
+        # P0 first (tie-broken by created_at asc, then issue number asc), then P1, P2, P10
+        self.assertEqual(ordered_nums, [3, 5, 7, 6, 8, 10])
+
+    def test_validate_pr_p0_queue_head_beats_p1_and_tie_breaks_by_created_at_and_number(self) -> None:
+        client = self._seed_standard_epic()
+        # #2 and #3 are both P0 with identical created_at; #4 is P1 with an earlier timestamp
+        client.issues[2]["created_at"] = "2026-11-18T12:00:01Z"
+        client.issues[3]["created_at"] = "2026-11-18T12:00:01Z"
+        client.issues[4]["created_at"] = "2026-11-18T11:00:00Z"
+        # #5 is P0 with an earlier created_at than #2/#3 despite higher issue number
+        client.add_issue(
+            make_issue(
+                5,
+                ["sub-issue", "issue", "work", "P0"],
+                created_at="2026-11-18T12:00:00Z",
+                body="Super-Issue: #1\n\nEarliest P0 task.",
+            ),
+            parent_num=1,
+        )
+        for num, slug in ((3, "second-task"), (4, "p1-task"), (5, "earliest-p0")):
+            sha = f"sha-leaf-{num}"
+            client.branches[f"issue/{num}-{slug}"] = sha
+            client.comparisons[("sha-epic", sha)] = {
+                "status": "ahead",
+                "ahead_by": 1,
+                "behind_by": 0,
+            }
+            client.pulls[100 + num] = {
+                "number": 100 + num,
+                "state": "open",
+                "draft": False,
+                "title": f"feat(core): task (#{num})",
+                "body": f"Super-Issue: #1\nImplements #{num}",
+                "assignees": [{"login": "octocat"}],
+                "base": {"ref": "epic/1-ci-governance", "sha": "sha-epic"},
+                "head": {"ref": f"issue/{num}-{slug}", "sha": sha},
+            }
+
+        # #2 blocked by #5 (earlier created_at in P0)
+        with self.assertRaisesRegex(gov.GovernanceError, "queued head #5"):
+            gov.cmd_validate_pr(client, self.REPO, 10, "main")  # type: ignore[arg-type]
+
+        # #5 passes as P0 head and prints P0 in queue output
+        buf = io.StringIO()
+        with mock.patch("sys.stdout", buf):
+            rc = gov.cmd_validate_pr(client, self.REPO, 105, "main")  # type: ignore[arg-type]
+        self.assertEqual(rc, 0)
+        self.assertIn("#5(P0,2026-11-18T12:00:00Z)", buf.getvalue())
+
+        # Close #5 -> #2 beats #3 by lower issue number on equal created_at within P0
+        client.issues[5]["state"] = "closed"
+        with self.assertRaisesRegex(gov.GovernanceError, "queued head #2"):
+            gov.cmd_validate_pr(client, self.REPO, 103, "main")  # type: ignore[arg-type]
+        self.assertEqual(
+            gov.cmd_validate_pr(client, self.REPO, 10, "main"),  # type: ignore[arg-type]
+            0,
+        )
+
+        # Close #2 -> #3 (P0) still beats earlier-created #4 (P1)
+        client.issues[2]["state"] = "closed"
+        with self.assertRaisesRegex(gov.GovernanceError, "queued head #3"):
+            gov.cmd_validate_pr(client, self.REPO, 104, "main")  # type: ignore[arg-type]
+        self.assertEqual(
+            gov.cmd_validate_pr(client, self.REPO, 103, "main"),  # type: ignore[arg-type]
+            0,
+        )
+
+        # Close #3 -> #4 (P1) is now head and passes
+        client.issues[3]["state"] = "closed"
+        self.assertEqual(
+            gov.cmd_validate_pr(client, self.REPO, 104, "main"),  # type: ignore[arg-type]
+            0,
+        )
 
     def test_validate_pr_rejects_leaf_pr_targeting_main(self) -> None:
         client = self._seed_standard_epic()
@@ -643,11 +801,11 @@ class GovernanceTests(unittest.TestCase):
 
     def test_enforce_issues_detects_cross_tier_priority_inversion_deadlock(self) -> None:
         client = self._seed_standard_epic()
-        # P1 (#2) blocked by P2 (#4) -> deadlock!
+        # P0 (#2) blocked by P1 (#4) -> deadlock!
         client.add_blocked_by(2, client.issues[4])
         with self.assertRaisesRegex(
             gov.GovernanceError,
-            r"Priority-inversion deadlock in super-issue #1: open sub-issue #2 \(P1\) is blocked_by open sibling #4 \(P2\)",
+            r"Priority-inversion deadlock in super-issue #1: open sub-issue #2 \(P0\) is blocked_by open sibling #4 \(P1\)",
         ):
             gov.cmd_enforce_issues(
                 client,  # type: ignore[arg-type]
@@ -660,11 +818,11 @@ class GovernanceTests(unittest.TestCase):
 
     def test_enforce_issues_detects_intra_tier_fifo_priority_inversion_deadlock(self) -> None:
         client = self._seed_standard_epic()
-        # Earlier P1 (#2) blocked by later P1 (#3) -> FIFO deadlock!
+        # Earlier P0 (#2) blocked by later P0 (#3) -> FIFO deadlock!
         client.add_blocked_by(2, client.issues[3])
         with self.assertRaisesRegex(
             gov.GovernanceError,
-            r"Priority-inversion deadlock in super-issue #1: open sub-issue #2 \(P1\) is blocked_by open sibling #3 \(P1\)",
+            r"Priority-inversion deadlock in super-issue #1: open sub-issue #2 \(P0\) is blocked_by open sibling #3 \(P0\)",
         ):
             gov.cmd_enforce_issues(
                 client,  # type: ignore[arg-type]
@@ -677,13 +835,13 @@ class GovernanceTests(unittest.TestCase):
 
     def test_enforce_issues_allows_non_inverting_and_closed_or_external_blockers(self) -> None:
         client = self._seed_standard_epic()
-        # P2 (#4) blocked by P1 (#2) -> valid!
+        # P1 (#4) blocked by P0 (#2) -> valid!
         client.add_blocked_by(4, client.issues[2])
-        # Later P1 (#3) blocked by earlier P1 (#2) -> valid!
+        # Later P0 (#3) blocked by earlier P0 (#2) -> valid!
         client.add_blocked_by(3, client.issues[2])
-        # P1 (#2) blocked by open external issue #99 -> not an intra-epic deadlock
+        # P0 (#2) blocked by open external issue #99 -> not an intra-epic deadlock
         client.add_blocked_by(2, make_issue(99, [], state="open"))
-        # P1 (#2) blocked by cross-repo issue #4 (same number as sibling, different repo)
+        # P0 (#2) blocked by cross-repo issue #4 (same number as sibling, different repo)
         client.add_blocked_by(
             2,
             make_issue(
@@ -703,7 +861,7 @@ class GovernanceTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
 
-        # Also: P1 (#2) blocked by a CLOSED sibling #4 -> no deadlock
+        # Also: P0 (#2) blocked by a CLOSED sibling #4 -> no deadlock
         client.issues[4]["state"] = "closed"
         client.add_blocked_by(2, client.issues[4])
         rc = gov.cmd_enforce_issues(
@@ -981,7 +1139,7 @@ class GovernanceTests(unittest.TestCase):
         # Case 2: Trigger issue is #1 (valid), another open issue #9 is orphaned -> 1 attempt only
         client2 = self._seed_standard_epic()
         client2.add_issue(
-            make_issue(9, ["sub-issue", "issue", "work", "P1"], body="Super-Issue: #1"),
+            make_issue(9, ["sub-issue", "issue", "work", "P0"], body="Super-Issue: #1"),
             parent_num=None,
         )
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:

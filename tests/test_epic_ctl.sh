@@ -920,9 +920,12 @@ assert_contains "${err}" "@tester" "preflight logs authenticated login to stderr
 assert_contains "${err}" "Repo Issue Types enabled: Task, Bug, Feature" "preflight logs Issue Types"
 assert_contains "${err}" "Repo Issue Statuses" "preflight logs planningStatuses"
 assert_contains "${err}" "Repo Issue Fields" "preflight logs Issue Fields"
-assert_contains "${log_txt}" "gh | label | create | P1 | --color | B60205" "preflight bootstraps P1 red"
-assert_contains "${log_txt}" "gh | label | create | P2 | --color | D93F0B" "preflight bootstraps P2 orange"
-assert_contains "${log_txt}" "gh | label | create | P3 | --color | FBCA04" "preflight bootstraps P3 yellow"
+assert_contains "${log_txt}" "gh | label | create | P0 | --color | B60205 | --description | Highest priority execution tier" "preflight bootstraps P0 red"
+assert_contains "${log_txt}" "gh | label | create | P1 | --color | D93F0B | --description | High priority execution tier" "preflight bootstraps P1 orange"
+assert_contains "${log_txt}" "gh | label | create | P2 | --color | FBCA04 | --description | Standard priority execution tier" "preflight bootstraps P2 yellow"
+assert_not_contains "${log_txt}" "gh | label | create | P3" "preflight does not pre-create P3"
+label_create_count="$(grep -c -F "gh | label | create |" "${GH_LOG}" || true)"
+assert_eq "9" "${label_create_count}" "preflight bootstraps exactly 9 canonical labels"
 pass "preflight logs login, bootstraps 9 canonical labels, and probes repo capabilities"
 
 # ------------------------------------------------------------------------------
@@ -995,35 +998,46 @@ for bad_rel in "security-alert" "security_alert" "SECURITY-ALERT" "security aler
 done
 assert_eq "" "$(cat "${GH_LOG}")" "rejected security-alert must make zero gh calls"
 
-# Siblings under super-issue #10: #11 (P1, T1) and #12 (P2, T2)
+# Siblings under super-issue #10: #11 (P0, T1), #12 (P1, T2), and #13 (P0, T3)
 printf '10' > "${STATE_DIR}/parent_11"
 printf '10' > "${STATE_DIR}/parent_12"
+printf '10' > "${STATE_DIR}/parent_13"
 cat <<'JSON' > "${STATE_DIR}/issue_11.json"
-{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P1"}]}
+{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P0"}]}
 JSON
 cat <<'JSON' > "${STATE_DIR}/issue_12.json"
-{"id":10012,"number":12,"state":"open","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P2"}]}
+{"id":10012,"number":12,"state":"open","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P1"}]}
+JSON
+cat <<'JSON' > "${STATE_DIR}/issue_13.json"
+{"id":10013,"number":13,"state":"open","created_at":"2026-12-13T01:00:10Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P0"}]}
 JSON
 
-# Inverted: P1 (#11) blocked-by P2 (#12) -> must fail!
+# Inverted: P0 (#11) blocked-by P1 (#12) -> must fail!
 rc=0
 run_ctl link 11 blocked-by 12 2>"${TMP_ROOT}/err" || rc=$?
-if (( rc == 0 )); then fail "link must reject P1 blocked-by P2 sibling inversion"; exit 1; fi
+if (( rc == 0 )); then fail "link must reject P0 blocked-by P1 sibling inversion"; exit 1; fi
 assert_contains "$(cat "${TMP_ROOT}/err")" "priority-inversion" "inversion error mentions priority-inversion"
 
-# Inverted via blocking: P2 (#12) blocking P1 (#11) -> must fail!
+# Inverted via blocking: P1 (#12) blocking P0 (#11) -> must fail!
 rc=0
 run_ctl link 12 blocking 11 2>"${TMP_ROOT}/err" || rc=$?
-if (( rc == 0 )); then fail "link must reject P2 blocking P1 sibling inversion"; exit 1; fi
+if (( rc == 0 )); then fail "link must reject P1 blocking P0 sibling inversion"; exit 1; fi
 
-# Valid: P2 (#12) blocked-by P1 (#11), P1 (#11) blocking P2 (#12), and relates-to
+# Inverted within P0 tier: earlier P0 (#11) blocked-by later P0 (#13) -> must fail!
+rc=0
+run_ctl link 11 blocked-by 13 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "link must reject earlier P0 blocked-by later P0 sibling inversion"; exit 1; fi
+
+# Valid: P1 (#12) blocked-by P0 (#11), P0 (#11) blocking P1 (#12), later P0 (#13) blocked-by earlier P0 (#11), and relates-to
 : > "${GH_LOG}"
 run_ctl link 12 blocked-by 11 2>"${TMP_ROOT}/err"
 run_ctl link 11 blocking 12 2>"${TMP_ROOT}/err"
+run_ctl link 13 blocked-by 11 2>"${TMP_ROOT}/err"
 run_ctl link 11 relates-to 12 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
 assert_contains "${log_txt}" "gh | issue | edit | 12 | --add-blocked-by | 11" "link blocked-by uses gh issue edit"
 assert_contains "${log_txt}" "gh | issue | edit | 11 | --add-blocking | 12" "link blocking uses gh issue edit"
+assert_contains "${log_txt}" "gh | issue | edit | 13 | --add-blocked-by | 11" "later P0 blocked-by earlier P0 succeeds"
 assert_contains "${log_txt}" "addRelatesTo" "link relates-to uses GraphQL addRelatesTo"
 pass "link rejects security-alert, enforces sibling FIFO inversion, and applies valid links"
 
@@ -1075,22 +1089,31 @@ assert_log_order "gh | issue | create" "statusId=PS_BACKLOG" "Backlog status MUS
 pass "create-super validates slug, assigns @me, sets Type/Priority/Start date, and sets Todo/Backlog after creation"
 
 # ------------------------------------------------------------------------------
-# 7. add-sub: parent guard, no P1-P3 clobber, P4 create, Priority map, links
+# 7. add-sub: parent guard, P0..Pn validation, no P0-P2 clobber, P3+ create, Priority map, links
 # ------------------------------------------------------------------------------
 reset_state
+# Reject invalid priority labels (leading zeros, negative, malformed) BEFORE any gh call
+for bad_prio in "P00" "P01" "P010" "P-1" "P" "p0" "0" "P0a"; do
+  rc=0
+  run_ctl add-sub 10 "${bad_prio}" "feat: bad prio" 2>"${TMP_ROOT}/err" || rc=$?
+  if (( rc == 0 )); then fail "add-sub must reject invalid priority '${bad_prio}'"; exit 1; fi
+  assert_contains "$(cat "${TMP_ROOT}/err")" "Invalid priority label" "add-sub error mentions invalid priority label for ${bad_prio}"
+done
+assert_eq "" "$(cat "${GH_LOG}")" "invalid priority labels must fail BEFORE calling gh"
+
 # Parent missing 'wow' label -> must fail
 cat <<'JSON' > "${STATE_DIR}/issue_50.json"
 {"id":10050,"number":50,"state":"open","labels":[{"name":"super-issue"},{"name":"epic-esque"}]}
 JSON
 rc=0
-run_ctl add-sub 50 P1 "feat: fail missing wow" 2>"${TMP_ROOT}/err" || rc=$?
+run_ctl add-sub 50 P0 "feat: fail missing wow" 2>"${TMP_ROOT}/err" || rc=$?
 if (( rc == 0 )); then fail "add-sub must reject parent missing 'wow' label"; exit 1; fi
 assert_contains "$(cat "${TMP_ROOT}/err")" "missing required super-issue label 'wow'" "parent label guard error"
 
 # Parent already has a parent (nested sub-issue) -> must fail
 printf '1' > "${STATE_DIR}/parent_51"
 rc=0
-run_ctl add-sub 51 P1 "feat: fail nested" 2>"${TMP_ROOT}/err" || rc=$?
+run_ctl add-sub 51 P0 "feat: fail nested" 2>"${TMP_ROOT}/err" || rc=$?
 if (( rc == 0 )); then fail "add-sub must reject nested sub-issue parent"; exit 1; fi
 
 # Valid super-issue #10
@@ -1098,91 +1121,121 @@ cat <<'JSON' > "${STATE_DIR}/issue_10.json"
 {"id":10010,"number":10,"state":"open","labels":[{"name":"super-issue"},{"name":"epic-esque"},{"name":"wow"}]}
 JSON
 
-# P1 -> Urgent (no gh label create P1)
+# P0 -> Urgent (no gh label create P0)
 : > "${GH_LOG}"
-sub1="$(run_ctl add-sub 10 P1 "feat: p1 work" "Body 1" 2>"${TMP_ROOT}/err")"
+sub1="$(run_ctl add-sub 10 P0 "feat: p0 work" "Body 0" 2>"${TMP_ROOT}/err")"
 assert_eq "10" "${sub1}" "add-sub prints created sub-issue number"
 log_txt="$(cat "${GH_LOG}")"
-assert_not_contains "${log_txt}" "gh | label | create" "add-sub P1 MUST NOT clobber P1 label"
+assert_not_contains "${log_txt}" "gh | label | create" "add-sub P0 MUST NOT clobber P0 label"
 assert_contains "${log_txt}" "--assignee | @me" "add-sub passes --assignee @me"
 assert_contains "${log_txt}" "--type | Task" "add-sub defaults --type Task"
-assert_contains "${log_txt}" "--label | sub-issue,issue,work,P1" "add-sub applies canonical sub-issue labels"
+assert_contains "${log_txt}" "--label | sub-issue,issue,work,P0" "add-sub applies canonical sub-issue labels"
 assert_contains "${log_txt}" "repos/acme/demo/issues/10/sub_issues" "add-sub links parent via sub_issues API"
 assert_contains "${log_txt}" "fieldName=Priority" "add-sub sets Priority field"
-assert_contains "${log_txt}" "value=Urgent" "add-sub P1 maps to Urgent"
+assert_contains "${log_txt}" "value=Urgent" "add-sub P0 maps to Urgent"
 assert_not_contains "${log_txt}" "Target date" "add-sub NEVER sets Target date"
 assert_log_order "gh | issue | create" "statusId=PS_TODO" "add-sub sets status after creation"
 
-# P2 -> High (no gh label create P2)
+# P1 -> High (no gh label create P1)
+: > "${GH_LOG}"
+run_ctl add-sub 10 P1 "feat: p1 work" >/dev/null 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+assert_not_contains "${log_txt}" "gh | label | create" "add-sub P1 MUST NOT clobber P1 label"
+assert_contains "${log_txt}" "--label | sub-issue,issue,work,P1" "add-sub applies P1 label"
+assert_contains "${log_txt}" "value=High" "add-sub P1 maps to High"
+
+# P2 -> Medium (no gh label create P2)
 : > "${GH_LOG}"
 run_ctl add-sub 10 P2 "feat: p2 work" >/dev/null 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
 assert_not_contains "${log_txt}" "gh | label | create" "add-sub P2 MUST NOT clobber P2 label"
-assert_contains "${log_txt}" "value=High" "add-sub P2 maps to High"
+assert_contains "${log_txt}" "--label | sub-issue,issue,work,P2" "add-sub applies P2 label"
+assert_contains "${log_txt}" "value=Medium" "add-sub P2 maps to Medium"
 
-# P3 -> Medium (no gh label create P3)
+# P3 -> Low (DOES create P3 label!) + links + Backlog status
 : > "${GH_LOG}"
-run_ctl add-sub 10 P3 "feat: p3 work" >/dev/null 2>"${TMP_ROOT}/err"
-log_txt="$(cat "${GH_LOG}")"
-assert_not_contains "${log_txt}" "gh | label | create" "add-sub P3 MUST NOT clobber P3 label"
-assert_contains "${log_txt}" "value=Medium" "add-sub P3 maps to Medium"
-
-# P4 -> Low (DOES create P4 label!) + links + Backlog status
-: > "${GH_LOG}"
-run_ctl add-sub 10 P4 "feat: p4 work" "Body 4" \
+run_ctl add-sub 10 P3 "feat: p3 work" "Body 3" \
   --blocked-by 2 --blocking 3 --relates-to 4 --status Backlog >/dev/null 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
-assert_contains "${log_txt}" "gh | label | create | P4 | --color | 1D76DB" "add-sub P4 creates dynamic P4 label"
-assert_contains "${log_txt}" "value=Low" "add-sub P4 maps to Low"
+assert_contains "${log_txt}" "gh | label | create | P3 | --color | 1D76DB | --description | Priority tier P3" "add-sub P3 creates dynamic P3 label"
+assert_contains "${log_txt}" "value=Low" "add-sub P3 maps to Low"
 assert_contains "${log_txt}" "--add-blocked-by | 2" "add-sub applies --blocked-by"
 assert_contains "${log_txt}" "--add-blocking | 3" "add-sub applies --blocking"
 assert_contains "${log_txt}" "addRelatesTo" "add-sub applies --relates-to"
 assert_contains "${log_txt}" "statusId=PS_BACKLOG" "add-sub sets Backlog status"
 assert_log_order "gh | issue | create" "statusId=PS_BACKLOG" "add-sub Backlog set AFTER creation"
 
-# P1 fallback to High when repo Priority lacks Urgent
+# P10 -> Low (multi-digit P<n> creates dynamic P10 label!)
 : > "${GH_LOG}"
-MOCK_CAPABILITIES_MODE="no_urgent_priority" run_ctl add-sub 10 P1 "feat: p1 fallback" >/dev/null 2>"${TMP_ROOT}/err"
+run_ctl add-sub 10 P10 "feat: p10 work" >/dev/null 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
-assert_contains "${log_txt}" "value=High" "add-sub P1 falls back to High when Urgent missing"
-assert_contains "$(cat "${TMP_ROOT}/err")" "falling back to 'High'" "P1 fallback emits warning"
+assert_contains "${log_txt}" "gh | label | create | P10 | --color | 1D76DB | --description | Priority tier P10" "add-sub P10 creates dynamic P10 label"
+assert_contains "${log_txt}" "value=Low" "add-sub P10 maps to Low"
+
+# P0 fallback to High when repo Priority lacks Urgent
+: > "${GH_LOG}"
+MOCK_CAPABILITIES_MODE="no_urgent_priority" run_ctl add-sub 10 P0 "feat: p0 fallback" >/dev/null 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "value=High" "add-sub P0 falls back to High when Urgent missing"
+assert_contains "$(cat "${TMP_ROOT}/err")" "falling back to 'High' for P0" "P0 fallback emits warning"
 
 # Pre-check sibling FIFO priority inversion BEFORE creating an issue
+printf '10' > "${STATE_DIR}/parent_11"
 printf '10' > "${STATE_DIR}/parent_12"
+cat <<'JSON' > "${STATE_DIR}/issue_11.json"
+{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P0"}]}
+JSON
 cat <<'JSON' > "${STATE_DIR}/issue_12.json"
-{"id":10012,"number":12,"state":"open","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P2"}]}
+{"id":10012,"number":12,"state":"open","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"sub-issue"},{"name":"issue"},{"name":"work"},{"name":"P1"}]}
 JSON
 : > "${GH_LOG}"
 rc=0
-run_ctl add-sub 10 P1 "feat: inverted p1" --blocked-by 12 2>"${TMP_ROOT}/err" || rc=$?
-if (( rc == 0 )); then fail "add-sub must reject P1 blocked-by open P2 sibling before create"; exit 1; fi
+run_ctl add-sub 10 P0 "feat: inverted p0" --blocked-by 12 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "add-sub must reject P0 blocked-by open P1 sibling before create"; exit 1; fi
 assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "inverted add-sub fails BEFORE gh issue create"
-pass "add-sub guards parent, preserves P1-P3 labels, creates P4, maps Priorities, and links relationships"
+
+: > "${GH_LOG}"
+rc=0
+run_ctl add-sub 10 P1 "feat: inverted p1 blocking p0" --blocking 11 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "add-sub must reject P1 blocking open P0 sibling before create"; exit 1; fi
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "inverted blocking add-sub fails BEFORE gh issue create"
+
+: > "${GH_LOG}"
+run_ctl add-sub 10 P1 "feat: valid p1 blocked by p0" --blocked-by 11 >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${GH_LOG}")" "--add-blocked-by | 11" "add-sub allows P1 blocked-by open P0 sibling"
+pass "add-sub guards parent, validates P0..Pn, preserves P0-P2 labels, creates P3+, maps Priorities, and links relationships"
 
 # ------------------------------------------------------------------------------
 # 8. next: multi-page --paginate global sort (>30 items across 2 pages) + blockers
 # ------------------------------------------------------------------------------
 reset_state
-# Construct 2 pages: Page 1 has 30 items (closed P1s + open P2/P3); Page 2 has 5 items including open P1 #205!
+# Construct 2 pages: Page 1 has 30 items (closed P0s + invalid P00 + open P10/P1); Page 2 has 6 items including open P0 #205!
 page1="["
 for i in $(seq 1 30); do
   if (( i > 1 )); then page1+=","; fi
   num=$(( 100 + i ))
   if (( i <= 5 )); then
-    # Closed P1 items must be ignored
-    page1+='{"number":'"${num}"',"state":"closed","created_at":"2026-12-01T00:00:'"$(printf '%02d' "${i}")"'Z","labels":[{"name":"P1"}]}'
+    # Closed P0 items must be ignored
+    page1+='{"number":'"${num}"',"state":"closed","created_at":"2026-12-01T00:00:'"$(printf '%02d' "${i}")"'Z","labels":[{"name":"P0"}]}'
+  elif (( i == 6 )); then
+    # Invalid leading-zero P00 must NOT be treated as P0
+    page1+='{"number":'"${num}"',"state":"open","created_at":"2026-12-01T00:00:00Z","labels":[{"name":"P00"}]}'
+  elif (( i == 7 )); then
+    # Open P10 with earliest timestamp must sort numerically after P0..P9
+    page1+='{"number":'"${num}"',"state":"open","created_at":"2026-12-01T00:00:01Z","labels":[{"name":"P10"}]}'
   else
-    page1+='{"number":'"${num}"',"state":"open","created_at":"2026-12-02T00:00:'"$(printf '%02d' "${i}")"'Z","labels":[{"name":"P2"}]}'
+    page1+='{"number":'"${num}"',"state":"open","created_at":"2026-12-02T00:00:'"$(printf '%02d' "${i}")"'Z","labels":[{"name":"P1"}]}'
   fi
 done
 page1+="]"
 
 page2='['
-page2+='{"number":201,"state":"open","created_at":"2026-12-03T00:00:01Z","labels":[{"name":"P3"}]},'
-page2+='{"number":206,"state":"open","created_at":"2026-12-03T00:00:10Z","labels":[{"name":"P1"}]},'
-page2+='{"number":205,"state":"open","created_at":"2026-12-03T00:00:05Z","labels":[{"name":"P1"}]},'
-page2+='{"number":207,"state":"open","created_at":"2026-12-03T00:00:05Z","labels":[{"name":"P1"}]},'
-page2+='{"number":208,"state":"open","created_at":"2026-12-03T00:00:02Z","labels":[{"name":"P4"}]}'
+page2+='{"number":201,"state":"open","created_at":"2026-12-03T00:00:01Z","labels":[{"name":"P2"}]},'
+page2+='{"number":206,"state":"open","created_at":"2026-12-03T00:00:10Z","labels":[{"name":"P0"}]},'
+page2+='{"number":205,"state":"open","created_at":"2026-12-03T00:00:05Z","labels":[{"name":"P0"}]},'
+page2+='{"number":207,"state":"open","created_at":"2026-12-03T00:00:05Z","labels":[{"name":"P0"}]},'
+page2+='{"number":208,"state":"open","created_at":"2026-12-03T00:00:02Z","labels":[{"name":"P3"}]},'
+page2+='{"number":209,"state":"open","created_at":"2026-12-01T00:00:00Z","labels":[{"name":"P1"}]}'
 page2+=']'
 
 printf '[%s,%s]\n' "${page1}" "${page2}" > "${STATE_DIR}/sub_issues_10.json"
@@ -1192,16 +1245,23 @@ printf '[[{"number":99,"state":"open"},{"number":98,"state":"closed"}],[{"number
 out="$(run_ctl next 10 2>"${TMP_ROOT}/err")"
 err="$(cat "${TMP_ROOT}/err")"
 log_txt="$(cat "${GH_LOG}")"
-assert_eq "205" "${out}" "next must sort globally across 2 paginated pages (>30 items) and pick P1 #205"
+assert_eq "205" "${out}" "next must sort globally across 2 paginated pages (>30 items) and pick P0 #205 ahead of P1..P10"
 assert_contains "${log_txt}" "--paginate | repos/acme/demo/issues/10/sub_issues?per_page=100" "next uses --paginate (without --slurp) and per_page=100"
 assert_not_contains "${log_txt}" "--slurp" "next must NOT combine --slurp with --jq"
 assert_contains "${err}" "open blocked_by dependencies: #99, #100" "next warns on stderr for all open blockers across pages"
 assert_not_contains "${err}" "#98" "next does not warn about closed blocker #98"
 
+# Verify numeric sort places P2 ahead of older P10 and ignores invalid P00/P01
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"number":301,"state":"open","created_at":"2026-12-01T00:00:00Z","labels":[{"name":"P00"}]},{"number":302,"state":"open","created_at":"2026-12-01T00:00:01Z","labels":[{"name":"P01"}]},{"number":303,"state":"open","created_at":"2026-12-01T00:00:02Z","labels":[{"name":"P10"}]},{"number":304,"state":"open","created_at":"2026-12-02T00:00:00Z","labels":[{"name":"P2"}]}]]
+JSON
+out="$(run_ctl next 10 2>"${TMP_ROOT}/err")"
+assert_eq "304" "${out}" "next sorts P2 ahead of older P10 and ignores leading-zero P00/P01"
+
 printf '[[]]\n' > "${STATE_DIR}/sub_issues_10.json"
 out="$(run_ctl next 10 2>"${TMP_ROOT}/err")"
 assert_eq "NONE" "${out}" "next prints NONE when no open sub-issues remain"
-pass "next sorts globally across multi-page --paginate (>30 items) and warns on multi-page open blockers"
+pass "next sorts globally across multi-page --paginate (>30 items) placing P0 ahead of P1..P10 and warns on multi-page open blockers"
 
 # ------------------------------------------------------------------------------
 # 9. start-sub, open-leaf-pr, complete-sub (+ rebase/squash & null planningStatuses)
@@ -1211,9 +1271,9 @@ reset_state
 epic_num="$(run_ctl create-super "feat: lifecycle epic" "lifecycle-epic" "Plan" 2>"${TMP_ROOT}/err")"
 assert_eq "10" "${epic_num}" "lifecycle epic created"
 
-# Queue has #11 (P1) and #12 (P2)
+# Queue has #11 (P0) and #12 (P1)
 cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
-[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P1"}]},{"number":12,"state":"open","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"P2"}]}]]
+[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]},{"number":12,"state":"open","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"P1"}]}]]
 JSON
 
 # start-sub rejects non-head #12
@@ -1882,7 +1942,7 @@ assert_not_contains "$(cat "${GH_LOG}")" "stormvault:github-epic" "malformed ori
   cd "${MULTI_DIR}"
   git remote set-url origin "ssh://git@github.com/stormvault/github-epic.git"
 )
-printf '[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P1"}]}]]\n' > "${STATE_DIR}/sub_issues_10.json"
+printf '[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]\n' > "${STATE_DIR}/sub_issues_10.json"
 : > "${GH_LOG}"
 next_out="$(cd "${MULTI_DIR}" && MOCK_REQUIRE_REPO_SPEC=1 "${EPIC_CTL}" next 10 2>"${TMP_ROOT}/err")"
 assert_eq "11" "${next_out}" "next works cleanly in 2-remote repo"

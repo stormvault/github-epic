@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   validate-pr-governance:
-    name: Verify Super-Issue, Sub-Issues & Queue Order (P1..Pn, FIFO)
+    name: Verify Super-Issue, Sub-Issues & Queue Order (P0..Pn, FIFO)
     runs-on: ubuntu-latest
     env:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -52,7 +52,7 @@ jobs:
           DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
           git fetch --no-tags --depth=1 origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
 
-      - name: Validate linked Super-Issue, labels, and queue order (P<n>, FIFO)
+      - name: Validate linked Super-Issue, labels, and queue order (P0..Pn, FIFO)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}

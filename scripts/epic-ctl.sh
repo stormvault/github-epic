@@ -68,12 +68,12 @@ Commands:
         --blocking <csv>
         --relates-to <csv>
 
-  add-sub <super_num> <P1..Pn> "<title>" ["<body>"] [options]
+  add-sub <super_num> <P0..Pn> "<title>" ["<body>"] [options]
       Create flat leaf sub-issue (sub-issue,issue,work,P<n>), link parent,
       assign @me, set Type/Priority/Start date/Status, and apply links.
       Options:
         --type Task|Bug|Feature                  (default: Task)
-        --priority-field Urgent|High|Medium|Low  (default: P1->Urgent/High, P2->High, P3->Medium, P4+->Low)
+        --priority-field Urgent|High|Medium|Low  (default: P0->Urgent/High, P1->High, P2->Medium, P3+->Low)
         --status Todo|Backlog                    (default: Todo)
         --blocked-by <csv>
         --blocking <csv>
@@ -187,8 +187,8 @@ validate_slug() {
 
 validate_priority_label() {
   local lbl="$1"
-  if [[ ! "${lbl}" =~ ^P[1-9][0-9]*$ ]]; then
-    die "Invalid priority label '${lbl}'. Expected P1, P2, P3, ..., P<n>."
+  if [[ ! "${lbl}" =~ ^P(0|[1-9][0-9]*)$ ]]; then
+    die "Invalid priority label '${lbl}'. Expected P0, P1, P2, ..., P<n> (no leading zeros)."
   fi
 }
 
@@ -421,9 +421,9 @@ bootstrap_labels() {
   gh label create "sub-issue"   --color "0075CA" --description "Direct child issue of a super-issue (leaf node only)" --force >/dev/null
   gh label create "issue"       --color "0E8A16" --description "Required issue classification for sub-issues" --force >/dev/null
   gh label create "work"        --color "FBCA04" --description "Required actionable work marker for sub-issues" --force >/dev/null
-  gh label create "P1"          --color "B60205" --description "Priority 1 (highest execution order, FIFO within tier)" --force >/dev/null
-  gh label create "P2"          --color "D93F0B" --description "Priority 2 (addressed after all P1 issues, FIFO within tier)" --force >/dev/null
-  gh label create "P3"          --color "FBCA04" --description "Priority 3 (addressed after all P2 issues, FIFO within tier)" --force >/dev/null
+  gh label create "P0"          --color "B60205" --description "Highest priority execution tier" --force >/dev/null
+  gh label create "P1"          --color "D93F0B" --description "High priority execution tier" --force >/dev/null
+  gh label create "P2"          --color "FBCA04" --description "Standard priority execution tier" --force >/dev/null
 }
 
 resolve_epic_branch() {
@@ -1615,7 +1615,7 @@ compute_next_sub() {
       .[]
       | select(.state == "open")
       | . as $iss
-      | ( [ $iss.labels[]?.name | select(test("^P[1-9][0-9]*$")) | ltrimstr("P") | tonumber ] | min // 999999999 ) as $prank
+      | ( [ $iss.labels[]?.name | select(type == "string" and test("^P(0|[1-9][0-9]*)$")) | ltrimstr("P") | tonumber ] | if length > 0 then min else 999999999 end ) as $prank
       | "\($prank)\t\($iss.created_at)\t\($iss.number)"
     ')"
   if [[ -z "${rows}" ]]; then
@@ -1634,7 +1634,7 @@ get_issue_fifo_meta() {
   # shellcheck disable=SC2016
   gh api "repos/${REPO_NWO}/issues/${num}" --jq '
     . as $iss
-    | ( [ $iss.labels[]?.name | select(test("^P[1-9][0-9]*$")) | ltrimstr("P") | tonumber ] | min // 999999999 ) as $prank
+    | ( [ $iss.labels[]?.name | select(type == "string" and test("^P(0|[1-9][0-9]*)$")) | ltrimstr("P") | tonumber ] | if length > 0 then min else 999999999 end ) as $prank
     | "\($iss.state)\t\($prank)\t\($iss.created_at)\t\($iss.number)"
   '
 }
@@ -2735,7 +2735,7 @@ cmd_create_super() {
 }
 
 cmd_add_sub() {
-  (( $# >= 3 )) || usage_err "add-sub requires <super_num>, <P1..Pn>, and <title>."
+  (( $# >= 3 )) || usage_err "add-sub requires <super_num>, <P0..Pn>, and <title>."
   local super_num="$1"
   local priority_lbl="$2"
   local title="$3"
@@ -2804,11 +2804,11 @@ cmd_add_sub() {
   if [[ "${priority_explicit}" == "true" ]]; then
     validate_priority_field_arg "${priority_field}"
   else
-    if (( p_rank == 1 )); then
+    if (( p_rank == 0 )); then
       priority_field="Urgent"
-    elif (( p_rank == 2 )); then
+    elif (( p_rank == 1 )); then
       priority_field="High"
-    elif (( p_rank == 3 )); then
+    elif (( p_rank == 2 )); then
       priority_field="Medium"
     else
       priority_field="Low"
@@ -2854,17 +2854,17 @@ cmd_add_sub() {
     done
   fi
 
-  # Ensure dynamic P<n> label exists ONLY for n > 3 (never overwrite canonical P1-P3 colors/descriptions).
-  if (( p_rank > 3 )); then
+  # Ensure dynamic P<n> label exists ONLY for n > 2 (never overwrite canonical P0-P2 colors/descriptions).
+  if (( p_rank > 2 )); then
     gh label create "${priority_lbl}" --color "1D76DB" \
-      --description "Priority ${p_rank} (FIFO within tier)" --force >/dev/null
+      --description "Priority tier ${priority_lbl}" --force >/dev/null
   fi
 
   load_repo_capabilities
   if [[ "${priority_explicit}" == "false" && "${priority_field}" == "Urgent" ]]; then
     if find_issue_field "Priority" >/dev/null && ! find_issue_field_option "Priority" "Urgent" >/dev/null; then
       if find_issue_field_option "Priority" "High" >/dev/null; then
-        warn "Priority field on ${REPO_NWO} lacks 'Urgent'; falling back to 'High' for P1."
+        warn "Priority field on ${REPO_NWO} lacks 'Urgent'; falling back to 'High' for P0."
         priority_field="High"
       fi
     fi
