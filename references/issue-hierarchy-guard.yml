@@ -10,13 +10,16 @@ on:
       - deleted
       - labeled
       - unlabeled
+      - typed
+      - untyped
       - transferred
       - assigned
       - unassigned
       - milestoned
       - demilestoned
   schedule:
-    - cron: "*/15 * * * *"
+    # Run every 6 hours to conserve Actions minutes while preserving drift detection.
+    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -25,7 +28,7 @@ concurrency:
 
 permissions:
   contents: read
-  issues: write
+  issues: read
   pull-requests: read
   actions: write
 
@@ -48,8 +51,10 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
         run: |
-          python3 -E tools/github_issue_governance.py enforce-issues \
+          python3 -B -E tools/github_issue_governance.py enforce-issues \
             --repo "${GITHUB_REPOSITORY}" \
             --event-name "${GITHUB_EVENT_NAME}" \
             --event-path "${GITHUB_EVENT_PATH}" \
-            --rerun-open-prs
+            --rerun-open-prs \
+            --rerun-workflow pr-super-issue-fifo-gate.yml \
+            --require-issue-type
