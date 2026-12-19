@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -30,6 +31,7 @@ def make_issue(
     assignees: list[dict[str, Any]] | None = None,
     issue_type: str | None = None,
     repository_url: str | None = None,
+    assigned_actors: Any = None,
 ) -> dict[str, Any]:
     """Build a synthetic GitHub issue dictionary."""
     issue: dict[str, Any] = {
@@ -43,6 +45,8 @@ def make_issue(
     }
     if repository_url is not None:
         issue["repository_url"] = repository_url
+    if assigned_actors is not None:
+        issue["assignedActors"] = assigned_actors
     return issue
 
 
@@ -55,9 +59,13 @@ class FakeGitHubClient:
         self.parent_sequences: dict[int, list[int | None]] = {}
         self.children: dict[int, list[int]] = {}
         self.blocked_by: dict[int, list[dict[str, Any]]] = {}
+        self.blocked_by_sequences: dict[int, list[list[dict[str, Any]]]] = {}
+        self.repo_issue_types: list[dict[str, Any]] | None = None
         self.pulls: dict[int, dict[str, Any]] = {}
         self.branches: dict[str, str] = {"main": "sha-main"}
         self.comparisons: dict[tuple[str, str], dict[str, Any]] = {}
+        self.dev_links: dict[int, dict[str, Any]] = {}
+        self.dev_link_sequences: dict[int, list[dict[str, Any]]] = {}
         self.pr_runs: list[dict[str, Any]] = []
         self.rerun_calls: list[int] = []
         self.reverse_open_issues: bool = False
@@ -81,6 +89,27 @@ class FakeGitHubClient:
     def add_blocked_by(self, issue_num: int, blocker: dict[str, Any]) -> None:
         self.blocked_by.setdefault(issue_num, []).append(blocker)
 
+    def add_dev_branch(self, issue_num: int, branch_name: str) -> None:
+        entry = self.dev_links.setdefault(
+            issue_num, {"branches": [], "pull_requests": []}
+        )
+        if branch_name not in entry["branches"]:
+            entry["branches"].append(branch_name)
+
+    def add_dev_pr(
+        self,
+        issue_num: int,
+        pr_number: int,
+        head_ref: str = "",
+        state: str = "OPEN",
+    ) -> None:
+        entry = self.dev_links.setdefault(
+            issue_num, {"branches": [], "pull_requests": []}
+        )
+        entry["pull_requests"].append(
+            {"number": pr_number, "state": state, "headRefName": head_ref}
+        )
+
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:
         self.call_counts["get_issue"] += 1
         self.issue_calls[("get_issue", number)] += 1
@@ -88,7 +117,11 @@ class FakeGitHubClient:
 
     def list_open_issues(self, repo: str) -> list[dict[str, Any]]:
         self.call_counts["list_open_issues"] += 1
-        open_issues = [i for i in self.issues.values() if i.get("state") == "open"]
+        open_issues = [
+            i
+            for i in self.issues.values()
+            if i.get("state") == "open" and gov._is_same_repo_issue(i, repo)
+        ]
         if self.reverse_open_issues:
             return list(reversed(open_issues))
         return open_issues
@@ -111,7 +144,20 @@ class FakeGitHubClient:
     def list_blocked_by(self, repo: str, number: int) -> list[dict[str, Any]]:
         self.call_counts["list_blocked_by"] += 1
         self.issue_calls[("list_blocked_by", number)] += 1
+        seq = self.blocked_by_sequences.get(number)
+        if seq:
+            return list(seq.pop(0))
         return list(self.blocked_by.get(number, []))
+
+    def list_repo_issue_types(self, repo: str) -> list[dict[str, Any]] | None:
+        self.call_counts["list_repo_issue_types"] += 1
+        if self.repo_issue_types is None:
+            return None
+        return [
+            entry
+            for entry in self.repo_issue_types
+            if isinstance(entry, dict) and entry.get("is_enabled", True) is True
+        ]
 
     def get_pull_request(self, repo: str, number: int) -> dict[str, Any]:
         self.call_counts["get_pull_request"] += 1
@@ -124,6 +170,37 @@ class FakeGitHubClient:
     def get_branch_sha(self, repo: str, branch: str) -> str:
         self.call_counts["get_branch_sha"] += 1
         return self.branches[branch]
+
+    def list_matching_refs(self, repo: str, prefix: str) -> list[dict[str, Any]]:
+        self.call_counts["list_matching_refs"] += 1
+        norm_prefix = prefix.removeprefix("heads/")
+        refs: list[dict[str, Any]] = []
+        for branch_name, sha in self.branches.items():
+            if branch_name.startswith(norm_prefix):
+                refs.append(
+                    {
+                        "ref": f"refs/heads/{branch_name}",
+                        "object": {"sha": sha, "type": "commit"},
+                    }
+                )
+        return refs
+
+    def get_issue_development_links(self, repo: str, number: int) -> dict[str, Any]:
+        self.call_counts["get_issue_development_links"] += 1
+        self.issue_calls[("get_issue_development_links", number)] += 1
+        seq = self.dev_link_sequences.get(number)
+        if seq:
+            return seq.pop(0)
+        entry = self.dev_links.get(number)
+        if entry is None:
+            return {"branches": [], "pull_requests": []}
+        result: dict[str, Any] = {
+            "branches": list(entry.get("branches", [])),
+            "pull_requests": list(entry.get("pull_requests", [])),
+        }
+        if "pull_request_head_refs" in entry:
+            result["pull_request_head_refs"] = list(entry["pull_request_head_refs"])
+        return result
 
     def compare_commits(self, repo: str, base_sha: str, head_sha: str) -> dict[str, Any]:
         self.call_counts["compare_commits"] += 1
@@ -160,7 +237,12 @@ class GovernanceTests(unittest.TestCase):
 
     REPO = "ncouture/github-epic"
 
-    def _seed_standard_epic(self, with_types: bool = False) -> FakeGitHubClient:
+    def _seed_standard_epic(
+        self,
+        with_types: bool = True,
+        with_super_blockers: bool = True,
+        with_dev_prs: bool = True,
+    ) -> FakeGitHubClient:
         client = FakeGitHubClient()
         client.add_issue(
             make_issue(
@@ -199,8 +281,15 @@ class GovernanceTests(unittest.TestCase):
             ),
             parent_num=1,
         )
+        if with_super_blockers:
+            for num in (2, 3, 4):
+                client.add_blocked_by(1, client.issues[num])
         client.branches["epic/1-ci-governance"] = "sha-epic"
         client.branches["issue/2-first-task"] = "sha-leaf-2"
+        client.add_dev_branch(1, "epic/1-ci-governance")
+        client.add_dev_branch(2, "issue/2-first-task")
+        if with_dev_prs:
+            client.add_dev_pr(2, 10, head_ref="issue/2-first-task", state="OPEN")
         client.comparisons[("sha-main", "sha-epic")] = {
             "status": "identical",
             "ahead_by": 0,
@@ -231,6 +320,7 @@ class GovernanceTests(unittest.TestCase):
         behind_by: int = 0,
         draft: bool = True,
         assignees: list[dict[str, Any]] | None = None,
+        link_dev_pr: bool = True,
     ) -> None:
         client.comparisons[("sha-main", "sha-epic")] = {
             "status": "ahead" if behind_by == 0 else "diverged",
@@ -247,6 +337,8 @@ class GovernanceTests(unittest.TestCase):
             "base": {"ref": "main", "sha": "sha-main"},
             "head": {"ref": "epic/1-ci-governance", "sha": "sha-epic"},
         }
+        if link_dev_pr:
+            client.add_dev_pr(1, pr_num, head_ref="epic/1-ci-governance", state="OPEN")
 
     # --- Existing Core Hierarchy & FIFO Tests ---
 
@@ -392,6 +484,7 @@ class GovernanceTests(unittest.TestCase):
                 ["sub-issue", "issue", "work", "P0"],
                 created_at="2026-11-18T12:00:05Z",
                 body="Super-Issue: #2",
+                issue_type="Task",
             ),
             parent_num=2,
         )
@@ -566,12 +659,16 @@ class GovernanceTests(unittest.TestCase):
                 ["sub-issue", "issue", "work", "P0"],
                 created_at="2026-11-18T12:00:00Z",
                 body="Super-Issue: #1\n\nEarliest P0 task.",
+                issue_type="Task",
             ),
             parent_num=1,
         )
+        client.add_blocked_by(1, client.issues[5])
         for num, slug in ((3, "second-task"), (4, "p1-task"), (5, "earliest-p0")):
             sha = f"sha-leaf-{num}"
             client.branches[f"issue/{num}-{slug}"] = sha
+            client.add_dev_branch(num, f"issue/{num}-{slug}")
+            client.add_dev_pr(num, 100 + num, head_ref=f"issue/{num}-{slug}", state="OPEN")
             client.comparisons[("sha-epic", sha)] = {
                 "status": "ahead",
                 "ahead_by": 1,
@@ -641,7 +738,9 @@ class GovernanceTests(unittest.TestCase):
 
     def test_validate_pr_rejects_super_issue_with_zero_sub_issues(self) -> None:
         client = FakeGitHubClient()
-        client.add_issue(make_issue(1, ["super-issue", "epic-esque", "wow"]))
+        client.add_issue(
+            make_issue(1, ["super-issue", "epic-esque", "wow"], issue_type="Feature")
+        )
         client.branches["epic/1-empty"] = "sha-epic"
         client.comparisons[("sha-main", "sha-epic")] = {
             "status": "ahead",
@@ -1105,14 +1204,31 @@ class GovernanceTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 # Issues seeded from list_open_issues -> zero redundant get_issue calls
                 self.assertEqual(client.call_counts["get_issue"], 0)
+                # Repo enabled Issue Types fetched ONCE for the entire repo
+                self.assertEqual(client.call_counts["list_repo_issue_types"], 1)
                 # Each issue's parent and sub_issues fetched at most once
                 for num in (1, 2, 3, 4):
                     self.assertEqual(client.issue_calls[("get_issue_parent", num)], 1)
                     self.assertEqual(client.issue_calls[("list_sub_issues", num)], 1)
-                # Each open sub-issue's blockers fetched once (super-issue not queried)
-                self.assertEqual(client.issue_calls[("list_blocked_by", 1)], 0)
-                for num in (2, 3, 4):
+                # Super-issue blockers fetched ONCE (reused from cache across children)
+                # and each open sub-issue's blockers fetched ONCE (deadlock check).
+                for num in (1, 2, 3, 4):
                     self.assertEqual(client.issue_calls[("list_blocked_by", num)], 1)
+                # Matching refs fetched ONCE per prefix (heads/epic/, heads/issue/);
+                # GraphQL dev links queried ONLY for issues with live branches (#1, #2).
+                self.assertEqual(client.call_counts["list_matching_refs"], 2)
+                self.assertEqual(
+                    client.issue_calls[("get_issue_development_links", 1)], 1
+                )
+                self.assertEqual(
+                    client.issue_calls[("get_issue_development_links", 2)], 1
+                )
+                self.assertEqual(
+                    client.issue_calls[("get_issue_development_links", 3)], 0
+                )
+                self.assertEqual(
+                    client.issue_calls[("get_issue_development_links", 4)], 0
+                )
 
     def test_enforce_issues_no_double_retry_and_no_retry_for_non_trigger_issues(self) -> None:
         # Case 1: Trigger issue #2 is orphaned -> retried ONCE (6 attempts, NOT 12)
@@ -1139,7 +1255,12 @@ class GovernanceTests(unittest.TestCase):
         # Case 2: Trigger issue is #1 (valid), another open issue #9 is orphaned -> 1 attempt only
         client2 = self._seed_standard_epic()
         client2.add_issue(
-            make_issue(9, ["sub-issue", "issue", "work", "P0"], body="Super-Issue: #1"),
+            make_issue(
+                9,
+                ["sub-issue", "issue", "work", "P0"],
+                body="Super-Issue: #1",
+                issue_type="Task",
+            ),
             parent_num=None,
         )
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
@@ -1197,9 +1318,11 @@ class GovernanceTests(unittest.TestCase):
             hdrs=None,  # type: ignore[arg-type]
             fp=io.BytesIO(b"boom"),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=err_500):
-            with self.assertRaisesRegex(gov.GovernanceError, "HTTP 500"):
-                client.list_blocked_by("o/r", 2)
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=err_500),
+            self.assertRaisesRegex(gov.GovernanceError, "HTTP 500"),
+        ):
+            client.list_blocked_by("o/r", 2)
 
         # Multi-page pagination via Link rel="next"
         page1 = _FakeHTTPResponse(
@@ -1424,6 +1547,1171 @@ class GovernanceTests(unittest.TestCase):
                 ]
             )
             self.assertEqual(rc_non_epic, 0)
+
+    # --- Development Branch / PR Linking & Strict Assignee Validation ---
+
+    def test_validate_assignees_rejects_empty_none_and_malformed_entries(self) -> None:
+        for bad in (
+            {"assignees": []},
+            {"assignees": None},
+            {"assignees": [{}]},
+            {"assignees": [{"login": ""}]},
+            {"assignees": [{"login": "   "}]},
+            {"assignees": [""]},
+            {},
+        ):
+            with (
+                self.subTest(resource=bad),
+                self.assertRaisesRegex(
+                    gov.GovernanceError, "must have at least one assignee"
+                ),
+            ):
+                gov.validate_assignees(bad, "Sub-issue", 2, require_assignee=True)
+
+        # Valid assignees list and singular assignee fallback pass cleanly
+        gov.validate_assignees(
+            {"assignees": [{"login": "default-owner"}]}, "Sub-issue", 2
+        )
+        gov.validate_assignees(
+            {"assignee": {"login": "fallback-user"}}, "Pull request", 10
+        )
+
+    def test_validate_pr_enforces_development_link_for_leaf_and_final_prs(self) -> None:
+        # 1. Leaf PR with NO Development link (neither linkedBranches nor PR ref) fails
+        client = self._seed_standard_epic()
+        client.dev_links[2] = {"branches": [], "pull_requests": []}
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Sub-issue #2 is not linked to PR #10 \(branch 'issue/2-first-task'\) in its GitHub Development",
+        ):
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            )
+        # Bypassable with require_dev_link=False (--no-require-dev-link)
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                require_dev_link=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # 2. Leaf PR passes when GitHub promotes linkedBranch to closedByPullRequestsReferences
+        client = self._seed_standard_epic()
+        client.dev_links[2] = {"branches": [], "pull_requests": []}
+        client.add_dev_pr(2, 10, head_ref="issue/2-first-task", state="OPEN")
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # 3. Leaf PR retries brief post-PR-create race and passes once linked
+        client = self._seed_standard_epic()
+        client.dev_links[2] = {"branches": [], "pull_requests": []}
+        client.dev_link_sequences[2] = [
+            {"branches": [], "pull_requests": []},
+            {
+                "branches": set(),
+                "pull_requests": {10},
+                "pull_request_head_refs": {"issue/2-first-task"},
+            },
+        ]
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+        self.assertEqual(client.issue_calls[("get_issue_development_links", 2)], 2)
+
+        # 4. Final integration PR rejects unlinked super-issue and passes when linked
+        client = self._seed_standard_epic()
+        for num in (2, 3, 4):
+            client.issues[num]["state"] = "closed"
+        self._add_final_pr(
+            client, pr_num=15, ahead_by=3, behind_by=0, link_dev_pr=False
+        )
+        client.dev_links[1] = {"branches": [], "pull_requests": []}
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Super-issue #1 is not linked to PR #15 \(branch 'epic/1-ci-governance'\) in its GitHub Development",
+        ):
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            )
+        client.add_dev_pr(1, 15, head_ref="epic/1-ci-governance", state="OPEN")
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+    def test_enforce_issues_validates_active_sub_issue_branch_development_links(self) -> None:
+        # 1. Open sub-issue with live issue/2-first-task branch NOT linked in Development -> fails
+        client = self._seed_standard_epic()
+        client.dev_links[2] = {"branches": [], "pull_requests": []}
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Sub-issue #2 is not linked to branch 'issue/2-first-task' in its GitHub Development",
+        ):
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+
+        # Bypassable with require_dev_link=False (--no-require-dev-link)
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+                require_dev_link=False,
+            ),
+            0,
+        )
+
+        # 2. Passes when linked via closedByPullRequestsReferences headRefName
+        client.add_dev_pr(2, 10, head_ref="issue/2-first-task", state="OPEN")
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # 3. Issues with NO remote epic/* or issue/* branches make zero GraphQL dev-link calls
+        client_no_branches = self._seed_standard_epic()
+        del client_no_branches.branches["epic/1-ci-governance"]
+        del client_no_branches.branches["issue/2-first-task"]
+        client_no_branches.dev_links[1] = {"branches": [], "pull_requests": []}
+        client_no_branches.dev_links[2] = {"branches": [], "pull_requests": []}
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client_no_branches,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+        self.assertEqual(client_no_branches.call_counts["list_matching_refs"], 2)
+        self.assertEqual(
+            client_no_branches.call_counts["get_issue_development_links"], 0
+        )
+
+    def test_github_client_graphql_url_dev_links_and_matching_refs(self) -> None:
+        # GraphQL URL derivation for github.com, GHES /api/v3, env defaults, and explicit override
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GITHUB_API_URL": "https://api.github.com",
+                "GITHUB_GRAPHQL_URL": "https://env.example.com/graphql/",
+            },
+            clear=False,
+        ):
+            c_env = gov.GitHubClient(token="t")
+            self.assertEqual(c_env.graphql_url, "https://env.example.com/graphql")
+
+            c_pub = gov.GitHubClient(token="t", api_url="https://api.github.com")
+            self.assertEqual(c_pub.graphql_url, "https://api.github.com/graphql")
+
+            c_ghes = gov.GitHubClient(
+                token="t", api_url="https://ghes.example.com/api/v3"
+            )
+            self.assertEqual(c_ghes.graphql_url, "https://ghes.example.com/api/graphql")
+
+            c_explicit = gov.GitHubClient(
+                token="t",
+                api_url="https://ghes.example.com/api/v3",
+                graphql_url="https://custom.example.com/graphql/",
+            )
+            self.assertEqual(
+                c_explicit.graphql_url, "https://custom.example.com/graphql"
+            )
+
+        # get_issue_development_links queries first: 100 + includeClosedPrs: true and parses sets
+        gql_ok = _FakeHTTPResponse(
+            {
+                "data": {
+                    "repository": {
+                        "issue": {
+                            "linkedBranches": {
+                                "nodes": [
+                                    {"id": "LB1", "ref": None},
+                                    {"id": "LB2", "ref": {"name": "issue/2-task"}},
+                                ]
+                            },
+                            "closedByPullRequestsReferences": {
+                                "nodes": [
+                                    {
+                                        "number": 10,
+                                        "state": "OPEN",
+                                        "headRefName": "issue/2-task",
+                                    },
+                                    {
+                                        "number": 11,
+                                        "state": "MERGED",
+                                        "headRefName": "issue/2-part-two",
+                                    },
+                                ]
+                            },
+                        }
+                    }
+                }
+            }
+        )
+        with mock.patch("urllib.request.urlopen", return_value=gql_ok) as mock_open:
+            links = c_pub.get_issue_development_links("o/r", 2)
+        sent_req = mock_open.call_args[0][0]
+        sent_payload = json.loads(sent_req.data.decode("utf-8"))
+        self.assertIn("linkedBranches(first: 100)", sent_payload["query"])
+        self.assertIn(
+            "closedByPullRequestsReferences(first: 100, includeClosedPrs: true)",
+            sent_payload["query"],
+        )
+        self.assertIn("headRefName", sent_payload["query"])
+        self.assertIn("state", sent_payload["query"])
+        self.assertEqual(links["branches"], {"issue/2-task"})
+        self.assertEqual(links["pull_requests"], {10, 11})
+        self.assertEqual(
+            links["pull_request_head_refs"], {"issue/2-task", "issue/2-part-two"}
+        )
+
+        # GraphQL error array raises GovernanceError
+        gql_err = _FakeHTTPResponse({"errors": [{"message": "forbidden"}]})
+        with (
+            mock.patch("urllib.request.urlopen", return_value=gql_err),
+            self.assertRaisesRegex(gov.GovernanceError, "GraphQL query failed"),
+        ):
+            c_pub.get_issue_development_links("o/r", 2)
+
+        # list_matching_refs gracefully handles 404/409 and returns refs on 200
+        for code in (404, 409):
+            err = urllib.error.HTTPError(
+                "https://api.github.com/repos/o/r/git/matching-refs/heads/issue/",
+                code,
+                "Not Found",
+                hdrs={},  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"message":"empty"}'),
+            )
+            with mock.patch("urllib.request.urlopen", side_effect=err):
+                self.assertEqual(c_pub.list_matching_refs("o/r", "heads/issue/"), [])
+
+        refs_ok = _FakeHTTPResponse(
+            [{"ref": "refs/heads/issue/2-task", "object": {"sha": "abc"}}]
+        )
+        with mock.patch("urllib.request.urlopen", return_value=refs_ok):
+            self.assertEqual(
+                c_pub.list_matching_refs("o/r", "heads/issue/")[0]["ref"],
+                "refs/heads/issue/2-task",
+            )
+
+    def test_cli_main_no_require_dev_link_flag(self) -> None:
+        client = self._seed_standard_epic()
+        client.dev_links[2] = {"branches": [], "pull_requests": []}
+        with (
+            mock.patch.object(gov, "resolve_github_token", return_value="tok"),
+            mock.patch.object(gov, "GitHubClient", return_value=client),
+            mock.patch.object(gov.time, "sleep", return_value=None),
+        ):
+            err_buf = io.StringIO()
+            with mock.patch("sys.stderr", err_buf):
+                rc_fail = gov.main(
+                    ["validate-pr", "--repo", self.REPO, "--pr", "10"]
+                )
+            self.assertEqual(rc_fail, 1)
+            self.assertIn("GitHub Development", err_buf.getvalue())
+
+            rc_ok = gov.main(
+                [
+                    "validate-pr",
+                    "--repo",
+                    self.REPO,
+                    "--pr",
+                    "10",
+                    "--no-require-dev-link",
+                ]
+            )
+            self.assertEqual(rc_ok, 0)
+
+            rc_issues_ok = gov.main(
+                [
+                    "enforce-issues",
+                    "--repo",
+                    self.REPO,
+                    "--event-name",
+                    "workflow_dispatch",
+                    "--no-require-dev-link",
+                ]
+            )
+            self.assertEqual(rc_issues_ok, 0)
+
+    # --- Phase 2: Super-Issue blocked-by All Sub-Issues ---
+
+    def test_super_blocked_by_all_sub_issues_enforcement_and_opt_out(self) -> None:
+        # Missing one sub-issue (#4) fails enforce-issues, leaf PR, and final PR
+        client = self._seed_standard_epic()
+        client.blocked_by[1] = [client.issues[2], client.issues[3]]
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Super-issue #1 must be blocked-by all of its sub-issues; "
+            r"missing blocked_by link\(s\) for #4.*sync-super-blockers 1",
+        ):
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"missing blocked_by link\(s\) for #4.*sync-super-blockers 1",
+        ):
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            )
+
+        # Final integration PR also rejects missing super blocked_by link
+        client_final = self._seed_standard_epic()
+        for num in (2, 3, 4):
+            client_final.issues[num]["state"] = "closed"
+        client_final.blocked_by[1] = [client_final.issues[2], client_final.issues[3]]
+        self._add_final_pr(client_final, pr_num=15, ahead_by=3, behind_by=0)
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"missing blocked_by link\(s\) for #4.*sync-super-blockers 1",
+        ):
+            gov.cmd_validate_pr(
+                client_final,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            )
+
+        # Missing ALL sub-issues names #2, #3, #4
+        client_none = self._seed_standard_epic(with_super_blockers=False)
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"missing blocked_by link\(s\) for #2, #3, #4",
+        ):
+            gov.cmd_enforce_issues(
+                client_none,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+
+        # CLI opt-out (--no-require-super-blocked-by) & no-op alias (--require-super-blocked-by)
+        with (
+            mock.patch.object(gov, "resolve_github_token", return_value="tok"),
+            mock.patch.object(gov, "GitHubClient", return_value=client_none),
+        ):
+            err_buf = io.StringIO()
+            with mock.patch("sys.stderr", err_buf):
+                rc_default_fail = gov.main(
+                    [
+                        "enforce-issues",
+                        "--repo",
+                        self.REPO,
+                        "--event-name",
+                        "workflow_dispatch",
+                        "--require-super-blocked-by",
+                    ]
+                )
+            self.assertEqual(rc_default_fail, 1)
+            self.assertIn("sync-super-blockers 1", err_buf.getvalue())
+
+            self.assertEqual(
+                gov.main(
+                    [
+                        "enforce-issues",
+                        "--repo",
+                        self.REPO,
+                        "--event-name",
+                        "workflow_dispatch",
+                        "--no-require-super-blocked-by",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                gov.main(
+                    [
+                        "validate-pr",
+                        "--repo",
+                        self.REPO,
+                        "--pr",
+                        "10",
+                        "--no-require-super-blocked-by",
+                    ]
+                ),
+                0,
+            )
+
+    def test_super_blocked_by_retry_on_issues_event_and_validate_sub_issue(self) -> None:
+        # 1. Direct validate_sub_issue checks sub_num in parent.blocked_by
+        client_direct = self._seed_standard_epic()
+        client_direct.blocked_by[1] = [client_direct.issues[3], client_direct.issues[4]]
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Super-issue #1 must be blocked-by all of its sub-issues; "
+            r"missing blocked_by link\(s\) for #2.*sync-super-blockers 1",
+        ):
+            gov.validate_sub_issue(
+                client_direct,  # type: ignore[arg-type]
+                self.REPO,
+                2,
+                retry_delay_s=0.0,
+            )
+        gov.validate_sub_issue(
+            client_direct,  # type: ignore[arg-type]
+            self.REPO,
+            2,
+            require_super_blocked_by=False,
+            retry_delay_s=0.0,
+        )
+
+        # 2. Sub-issue `issues` event retries blocked_by link via invalidate_blocked_by
+        client_sub_retry = self._seed_standard_epic()
+        full_blockers = [
+            client_sub_retry.issues[2],
+            client_sub_retry.issues[3],
+            client_sub_retry.issues[4],
+        ]
+        partial_blockers = [client_sub_retry.issues[3], client_sub_retry.issues[4]]
+        client_sub_retry.blocked_by_sequences[1] = [
+            partial_blockers,
+            partial_blockers,
+            full_blockers,
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+            json.dump({"action": "opened", "issue": {"number": 2}}, fp)
+            event_path = fp.name
+        try:
+            rc = gov.cmd_enforce_issues(
+                client_sub_retry,  # type: ignore[arg-type]
+                self.REPO,
+                "issues",
+                event_path,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(client_sub_retry.issue_calls[("list_blocked_by", 1)], 3)
+        finally:
+            Path(event_path).unlink(missing_ok=True)
+
+        # 3. Super-issue `issues` event retries blocked_by link and stops once satisfied
+        client_super_retry = self._seed_standard_epic()
+        client_super_retry.blocked_by_sequences[1] = [
+            [client_super_retry.issues[2], client_super_retry.issues[3]],
+            [
+                client_super_retry.issues[2],
+                client_super_retry.issues[3],
+                client_super_retry.issues[4],
+            ],
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+            json.dump({"action": "edited", "issue": {"number": 1}}, fp)
+            event_path = fp.name
+        try:
+            rc = gov.cmd_enforce_issues(
+                client_super_retry,  # type: ignore[arg-type]
+                self.REPO,
+                "issues",
+                event_path,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(client_super_retry.issue_calls[("list_blocked_by", 1)], 2)
+        finally:
+            Path(event_path).unlink(missing_ok=True)
+
+        # 4. Trigger issue missing blocker permanently retries exactly 6 times (no double retry)
+        client_exhaust = self._seed_standard_epic()
+        client_exhaust.blocked_by[1] = [
+            client_exhaust.issues[3],
+            client_exhaust.issues[4],
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+            json.dump({"action": "opened", "issue": {"number": 2}}, fp)
+            event_path = fp.name
+        try:
+            with self.assertRaisesRegex(gov.GovernanceError, r"missing blocked_by link\(s\) for #2"):
+                gov.cmd_enforce_issues(
+                    client_exhaust,  # type: ignore[arg-type]
+                    self.REPO,
+                    "issues",
+                    event_path,
+                    rerun_open_prs=False,
+                    retry_delay_s=0.0,
+                )
+            self.assertEqual(client_exhaust.issue_calls[("list_blocked_by", 1)], 6)
+        finally:
+            Path(event_path).unlink(missing_ok=True)
+
+        # 5. Non-trigger open super-issue missing blocker makes only 1 attempt
+        client_non_trigger = self._seed_standard_epic()
+        client_non_trigger.add_issue(make_issue(99, ["documentation"]))
+        client_non_trigger.blocked_by[1] = [
+            client_non_trigger.issues[2],
+            client_non_trigger.issues[3],
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+            json.dump({"action": "edited", "issue": {"number": 99}}, fp)
+            event_path = fp.name
+        try:
+            with self.assertRaisesRegex(gov.GovernanceError, r"missing blocked_by link\(s\) for #4"):
+                gov.cmd_enforce_issues(
+                    client_non_trigger,  # type: ignore[arg-type]
+                    self.REPO,
+                    "issues",
+                    event_path,
+                    rerun_open_prs=False,
+                    retry_delay_s=0.0,
+                )
+            self.assertEqual(client_non_trigger.issue_calls[("list_blocked_by", 1)], 1)
+        finally:
+            Path(event_path).unlink(missing_ok=True)
+
+    def test_super_blocked_by_ignores_cross_repo_sub_issues_and_final_pr_blocks_open_blockers(
+        self,
+    ) -> None:
+        # Cross-repo sub-issue is ignored for same-repo super blocked_by check
+        client = self._seed_standard_epic()
+        cross_repo_sub = make_issue(
+            77,
+            [],
+            state="open",
+            repository_url="https://api.github.com/repos/other-org/other-repo",
+        )
+        client.add_issue(cross_repo_sub, parent_num=1)
+        # Note: cross_repo_sub is NOT added to client.blocked_by[1]
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # Final integration PR blocks when super-issue has ANY open blocker (external or cross-repo)
+        client_final = self._seed_standard_epic()
+        for num in (2, 3, 4):
+            client_final.issues[num]["state"] = "closed"
+        self._add_final_pr(client_final, pr_num=15, ahead_by=3, behind_by=0)
+        ext_blocker = make_issue(99, ["bug"], state="open")
+        xrepo_blocker = make_issue(
+            77,
+            [],
+            state="open",
+            repository_url="https://api.github.com/repos/other-org/other-repo",
+        )
+        client_final.add_blocked_by(1, ext_blocker)
+        client_final.add_blocked_by(1, xrepo_blocker)
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"super-issue #1 is blocked by open issue\(s\): #99, other-org/other-repo#77",
+        ):
+            gov.cmd_validate_pr(
+                client_final,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            )
+
+        # Closing those blockers allows final integration PR to pass
+        ext_blocker["state"] = "closed"
+        xrepo_blocker["state"] = "closed"
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client_final,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+    def test_enforce_issues_zero_sub_issues_creation_window_vs_audit(self) -> None:
+        client = FakeGitHubClient()
+        client.add_issue(
+            make_issue(1, ["super-issue", "epic-esque", "wow"], issue_type="Feature")
+        )
+        client.branches["epic/1-fresh-epic"] = "sha-epic"
+        client.add_dev_branch(1, "epic/1-fresh-epic")
+
+        # 1. `issues` event preserves Phase 1 create-super creation window before add-sub runs
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fp:
+            json.dump({"action": "opened", "issue": {"number": 1}}, fp)
+            event_path = fp.name
+        try:
+            self.assertEqual(
+                gov.cmd_enforce_issues(
+                    client,  # type: ignore[arg-type]
+                    self.REPO,
+                    "issues",
+                    event_path,
+                    rerun_open_prs=False,
+                    retry_delay_s=0.0,
+                ),
+                0,
+            )
+            # Explicitly passing require_sub_issues=True rejects 0 sub-issues even on `issues`
+            with self.assertRaisesRegex(
+                gov.GovernanceError,
+                r"must own at least one sub-issue and be blocked-by its sub-issue\(s\)",
+            ):
+                gov.cmd_enforce_issues(
+                    client,  # type: ignore[arg-type]
+                    self.REPO,
+                    "issues",
+                    event_path,
+                    rerun_open_prs=False,
+                    require_sub_issues=True,
+                    retry_delay_s=0.0,
+                )
+        finally:
+            Path(event_path).unlink(missing_ok=True)
+
+        # 2. `schedule` and `workflow_dispatch` audits reject open super-issue with 0 sub-issues
+        for audit_event in ("schedule", "workflow_dispatch"):
+            with (
+                self.subTest(event_name=audit_event),
+                self.assertRaisesRegex(
+                    gov.GovernanceError,
+                    r"must own at least one sub-issue and be blocked-by its sub-issue\(s\).*sync-super-blockers 1",
+                ),
+            ):
+                gov.cmd_enforce_issues(
+                    client,  # type: ignore[arg-type]
+                    self.REPO,
+                    audit_event,
+                    None,
+                    rerun_open_prs=False,
+                    retry_delay_s=0.0,
+                )
+
+        # 3. `--no-require-sub-issues` opt-out allows 0-sub-issue audit when requested
+        with (
+            mock.patch.object(gov, "resolve_github_token", return_value="tok"),
+            mock.patch.object(gov, "GitHubClient", return_value=client),
+        ):
+            self.assertEqual(
+                gov.main(
+                    [
+                        "enforce-issues",
+                        "--repo",
+                        self.REPO,
+                        "--event-name",
+                        "workflow_dispatch",
+                        "--no-require-sub-issues",
+                    ]
+                ),
+                0,
+            )
+
+    # --- Phase 2: Hardened Development Setting Checks ---
+
+    def test_development_link_pr_cannot_be_masked_by_linked_branch_or_other_pr(self) -> None:
+        # 1. Leaf PR #10 with linkedBranch ONLY (and even another PR #99) MUST FAIL
+        client = self._seed_standard_epic(with_dev_prs=False)
+        client.add_dev_pr(2, 99, head_ref="issue/2-first-task", state="OPEN")
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Sub-issue #2 is not linked to PR #10 \(branch 'issue/2-first-task'\)",
+        ):
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            )
+
+        # Linking PR #10 explicitly passes
+        client.add_dev_pr(2, 10, head_ref="issue/2-first-task", state="OPEN")
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # 2. Final integration PR #15 with linkedBranch ONLY (and other PR #88) MUST FAIL
+        client_final = self._seed_standard_epic()
+        for num in (2, 3, 4):
+            client_final.issues[num]["state"] = "closed"
+        self._add_final_pr(
+            client_final, pr_num=15, ahead_by=3, behind_by=0, link_dev_pr=False
+        )
+        client_final.add_dev_pr(1, 88, head_ref="epic/1-ci-governance", state="OPEN")
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Super-issue #1 is not linked to PR #15 \(branch 'epic/1-ci-governance'\)",
+        ):
+            gov.cmd_validate_pr(
+                client_final,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            )
+        client_final.add_dev_pr(1, 15, head_ref="epic/1-ci-governance", state="OPEN")
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client_final,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # 3. is_branch_or_pr_linked handles both set-based and legacy dict-list payloads
+        set_payload = {
+            "branches": {"issue/2-a"},
+            "pull_requests": {10},
+            "pull_request_head_refs": {"issue/2-b"},
+        }
+        self.assertTrue(gov.is_branch_or_pr_linked(set_payload, "issue/2-a", pr_number=None))
+        self.assertTrue(gov.is_branch_or_pr_linked(set_payload, "issue/2-b", pr_number=None))
+        self.assertFalse(gov.is_branch_or_pr_linked(set_payload, "issue/2-c", pr_number=None))
+        self.assertTrue(gov.is_branch_or_pr_linked(set_payload, "issue/2-a", pr_number=10))
+        self.assertFalse(gov.is_branch_or_pr_linked(set_payload, "issue/2-a", pr_number=11))
+
+        legacy_payload = {
+            "branches": ["issue/2-a"],
+            "pull_requests": [{"number": 10, "state": "OPEN", "headRefName": "issue/2-b"}],
+        }
+        self.assertTrue(gov.is_branch_or_pr_linked(legacy_payload, "issue/2-b", pr_number=None))
+        self.assertTrue(gov.is_branch_or_pr_linked(legacy_payload, "issue/2-a", pr_number=10))
+        self.assertFalse(gov.is_branch_or_pr_linked(legacy_payload, "issue/2-a", pr_number=11))
+
+    def test_development_link_multi_branch_sub_issue_and_active_epic_branch(self) -> None:
+        # 1. Sub-issue #2 with TWO active branches where second branch is unlinked fails BOTH
+        #    enforce-issues and validate-pr (leaf PR #10)
+        client = self._seed_standard_epic()
+        client.branches["issue/2-second-part"] = "sha-leaf-2b"
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Sub-issue #2 is not linked to branch 'issue/2-second-part' in its GitHub Development",
+        ):
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Sub-issue #2 is not linked to branch 'issue/2-second-part' in its GitHub Development",
+        ):
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            )
+
+        # Linking second branch via promoted PR headRefName passes BOTH enforce-issues & leaf PR
+        client.add_dev_pr(2, 11, head_ref="issue/2-second-part", state="OPEN")
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        # 2. Active `epic/1-*` branch on super-issue checked in enforce-issues
+        client_epic = self._seed_standard_epic()
+        client_epic.dev_links[1] = {"branches": [], "pull_requests": []}
+        with self.assertRaisesRegex(
+            gov.GovernanceError,
+            r"Super-issue #1 is not linked to branch 'epic/1-ci-governance' in its GitHub Development",
+        ):
+            gov.cmd_enforce_issues(
+                client_epic,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+        # Passes when promoted to linked PR headRefName (linkedBranches empty)
+        client_epic.add_dev_pr(1, 15, head_ref="epic/1-ci-governance", state="OPEN")
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client_epic,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+    # --- Phase 2: Mandatory Issue Type Default ON & Repo-Enabled Types ---
+
+    def test_issue_type_default_on_opt_out_custom_enabled_and_rest_client(self) -> None:
+        # 1. Default ON: unset Issue Type fails without passing require_issue_type=True
+        client_unset = self._seed_standard_epic(with_types=False)
+        with self.assertRaisesRegex(
+            gov.GovernanceError, "Super-issue #1 must have a valid Issue Type"
+        ):
+            gov.cmd_enforce_issues(
+                client_unset,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+        with self.assertRaisesRegex(
+            gov.GovernanceError, "Super-issue #1 must have a valid Issue Type"
+        ):
+            gov.cmd_validate_pr(
+                client_unset,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            )
+
+        # CLI defaults fail; `--no-require-issue-type` opts out cleanly
+        with (
+            mock.patch.object(gov, "resolve_github_token", return_value="tok"),
+            mock.patch.object(gov, "GitHubClient", return_value=client_unset),
+        ):
+            err_buf = io.StringIO()
+            with mock.patch("sys.stderr", err_buf):
+                self.assertEqual(
+                    gov.main(
+                        [
+                            "enforce-issues",
+                            "--repo",
+                            self.REPO,
+                            "--event-name",
+                            "workflow_dispatch",
+                        ]
+                    ),
+                    1,
+                )
+            self.assertIn("valid Issue Type", err_buf.getvalue())
+            self.assertEqual(
+                gov.main(
+                    [
+                        "enforce-issues",
+                        "--repo",
+                        self.REPO,
+                        "--event-name",
+                        "workflow_dispatch",
+                        "--no-require-issue-type",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                gov.main(
+                    [
+                        "validate-pr",
+                        "--repo",
+                        self.REPO,
+                        "--pr",
+                        "10",
+                        "--no-require-issue-type",
+                    ]
+                ),
+                0,
+            )
+
+        # 2. Custom enabled repo Issue Types accepted; disabled & wrong-case rejected
+        client_custom = self._seed_standard_epic(with_types=True)
+        client_custom.repo_issue_types = [
+            {"name": "Epic", "is_enabled": True},
+            {"name": "Spike", "is_enabled": True},
+            {"name": "Deprecated", "is_enabled": False},
+        ]
+        client_custom.issues[1]["type"] = {"name": "Epic"}
+        client_custom.issues[2]["type"] = {"name": "Spike"}
+        client_custom.issues[3]["type"] = {"name": "Spike"}
+        client_custom.issues[4]["type"] = {"name": "Spike"}
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client_custom,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+        # Disabled type rejected
+        client_custom.issues[2]["type"] = {"name": "Deprecated"}
+        with self.assertRaisesRegex(
+            gov.GovernanceError, r"Sub-issue #2 must have a valid Issue Type in \['Epic', 'Spike'\]"
+        ):
+            gov.cmd_enforce_issues(
+                client_custom,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+        # Wrong-case custom type rejected
+        client_custom.issues[2]["type"] = {"name": "spike"}
+        with self.assertRaisesRegex(
+            gov.GovernanceError, r"Sub-issue #2 must have a valid Issue Type in \['Epic', 'Spike'\]"
+        ):
+            gov.cmd_enforce_issues(
+                client_custom,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+
+        # 3. Zero enabled repo Issue Types fails closed with actionable settings guidance
+        client_zero_types = self._seed_standard_epic(with_types=True)
+        client_zero_types.repo_issue_types = [{"name": "Task", "is_enabled": False}]
+        with self.assertRaisesRegex(
+            gov.GovernanceError, r"no enabled GitHub Issue Types.*Settings -> Planning -> Issue types"
+        ):
+            gov.cmd_enforce_issues(
+                client_zero_types,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            )
+
+        # 4. GitHubClient.list_repo_issue_types REST pagination, is_enabled filter, 404/410 & 500
+        rest_client = gov.GitHubClient(
+            token="test-token", api_url="https://api.example.test"
+        )
+        page1 = _FakeHTTPResponse(
+            [
+                {"id": 1, "name": "Feature", "is_enabled": True},
+                {"id": 2, "name": "Retired", "is_enabled": False},
+            ],
+            headers={
+                "Link": '<https://api.example.test/repos/o/r/issue-types?per_page=100&page=2>; rel="next"'
+            },
+        )
+        page2 = _FakeHTTPResponse([{"id": 3, "name": "Spike", "is_enabled": True}])
+        with mock.patch("urllib.request.urlopen", side_effect=[page1, page2]) as mock_open:
+            types = rest_client.list_repo_issue_types("o/r")
+        self.assertEqual([t["name"] for t in (types or [])], ["Feature", "Spike"])
+        self.assertEqual(mock_open.call_count, 2)
+
+        for status_code in (404, 410):
+            err = urllib.error.HTTPError(
+                url="https://api.example.test/repos/o/r/issue-types",
+                code=status_code,
+                msg="Not Found",
+                hdrs={},  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"message":"unavailable"}'),
+            )
+            with mock.patch("urllib.request.urlopen", side_effect=err):
+                self.assertIsNone(rest_client.list_repo_issue_types("o/r"))
+
+        empty_resp = _FakeHTTPResponse([])
+        with mock.patch("urllib.request.urlopen", return_value=empty_resp):
+            self.assertEqual(rest_client.list_repo_issue_types("o/r"), [])
+
+        err_500 = urllib.error.HTTPError(
+            url="https://api.example.test/repos/o/r/issue-types",
+            code=500,
+            msg="Server Error",
+            hdrs={},  # type: ignore[arg-type]
+            fp=io.BytesIO(b"boom"),
+        )
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=err_500),
+            self.assertRaisesRegex(gov.GovernanceError, "HTTP 500"),
+        ):
+            rest_client.list_repo_issue_types("o/r")
+
+    # --- Phase 2: Assignees + assignedActors (Bot / Copilot Support) ---
+
+    def test_validate_assignees_supports_assigned_actors_and_rejects_empty(self) -> None:
+        # GraphQL assignedActors connection & list formats pass when assignees is empty
+        gov.validate_assignees(
+            {
+                "assignees": [],
+                "assignedActors": {"nodes": [{"login": "copilot-swe-agent[bot]"}]},
+            },
+            "Sub-issue",
+            2,
+        )
+        gov.validate_assignees(
+            {
+                "assignees": [],
+                "assignedActors": [{"login": "dependabot[bot]"}],
+            },
+            "Pull request",
+            10,
+        )
+
+        # Empty/malformed assignedActors with empty assignees still fails
+        for bad in (
+            {"assignees": [], "assignedActors": {"nodes": []}},
+            {"assignees": [], "assignedActors": {"nodes": [{"login": "   "}]}},
+            {"assignees": [], "assignedActors": []},
+        ):
+            with (
+                self.subTest(resource=bad),
+                self.assertRaisesRegex(
+                    gov.GovernanceError, "must have at least one assignee"
+                ),
+            ):
+                gov.validate_assignees(bad, "Super-issue", 1)
+
+        # End-to-end: bot assignedActors pass on super-issue, sub-issue, leaf PR, and final PR
+        client = self._seed_standard_epic()
+        client.issues[1]["assignees"] = []
+        client.issues[1]["assignedActors"] = {
+            "nodes": [{"login": "copilot-swe-agent[bot]"}]
+        }
+        client.issues[2]["assignees"] = []
+        client.issues[2]["assignedActors"] = [{"login": "copilot-swe-agent[bot]"}]
+        client.pulls[10]["assignees"] = []
+        client.pulls[10]["assignedActors"] = {
+            "nodes": [{"login": "copilot-swe-agent[bot]"}]
+        }
+        self.assertEqual(
+            gov.cmd_enforce_issues(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                "workflow_dispatch",
+                None,
+                rerun_open_prs=False,
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                10,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
+
+        for num in (2, 3, 4):
+            client.issues[num]["state"] = "closed"
+        self._add_final_pr(client, pr_num=15, ahead_by=3, behind_by=0, assignees=[])
+        client.pulls[15]["assignedActors"] = {
+            "nodes": [{"login": "copilot-swe-agent[bot]"}]
+        }
+        self.assertEqual(
+            gov.cmd_validate_pr(
+                client,  # type: ignore[arg-type]
+                self.REPO,
+                15,
+                "main",
+                retry_delay_s=0.0,
+            ),
+            0,
+        )
 
 
 if __name__ == "__main__":
