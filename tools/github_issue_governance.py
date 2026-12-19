@@ -2,15 +2,24 @@
 """GitHub Super-Issue & Priority-FIFO governance validator CLI.
 
 Enforces the repository governance invariants for `github-epic`:
-1. Super-issues carry `super-issue`, `epic-esque`, `wow` and >= 1 sub-issue on PRs.
+1. Super-issues carry `super-issue`, `epic-esque`, `wow`, >= 1 sub-issue on PRs
+   and scheduled/manual audits, and native `blocked_by` links to ALL same-repo
+   sub-issues by default (opt-out via `--no-require-super-blocked-by`).
 2. Sub-issues carry `sub-issue`, `issue`, `work`, and exactly one `P<n>` (`P0..Pn`) label.
 3. Strictly flat hierarchy (depth = 1): no sub-issues under sub-issues.
 4. Fork-of-Main topology (`issue/*` -> `epic/*`, and `epic/*` -> `<default_branch>`).
 5. Strict ascending `P0..Pn` priority (`P0` highest) and FIFO `created_at` execution order.
-6. Auto-assignee enforcement (>= 1 assignee on governed issues & PRs by default).
-7. Native `blocked_by` dependency guard on leaf PRs & intra-epic deadlock detection.
-8. Optional GitHub Issue Type validation (`--require-issue-type`) and optional
-   non-epic PR bypass (`--allow-non-epic-prs`).
+6. Mandatory assignee enforcement (>= 1 valid assignee/assignedActor on governed
+   issues & PRs by default; opt-out via `--no-require-assignee`).
+7. Native `blocked_by` dependency guard on leaf & final PRs, super-issue `blocked_by`
+   completeness, and intra-epic deadlock detection.
+8. GitHub Development branch/PR link enforcement (`linkedBranches` /
+   `closedByPullRequestsReferences(includeClosedPrs: true)`) on active `issue/*` and
+   `epic/*` branches and governed PRs by default (opt-out via `--no-require-dev-link`).
+9. Mandatory native GitHub Issue Type validation against repo-enabled Issue Types
+   by default (opt-out via `--no-require-issue-type`; backward-compatible
+   `--require-issue-type` no-op alias) and optional non-epic PR bypass
+   (`--allow-non-epic-prs`).
 """
 
 from __future__ import annotations
@@ -69,12 +78,26 @@ def resolve_github_token() -> str:
 
 
 class GitHubClient:
-    """Minimal Python stdlib REST client for the GitHub API."""
+    """Minimal Python stdlib REST & GraphQL client for the GitHub API."""
 
-    def __init__(self, token: str, api_url: str | None = None) -> None:
+    def __init__(
+        self,
+        token: str,
+        api_url: str | None = None,
+        graphql_url: str | None = None,
+    ) -> None:
         self.token = token
         base = api_url or os.environ.get("GITHUB_API_URL") or "https://api.github.com"
         self.api_url = base.rstrip("/")
+        gql = graphql_url or (
+            None if api_url is not None else os.environ.get("GITHUB_GRAPHQL_URL")
+        )
+        if gql:
+            self.graphql_url = gql.rstrip("/")
+        elif self.api_url.endswith("/api/v3"):
+            self.graphql_url = f"{self.api_url[:-7]}/api/graphql"
+        else:
+            self.graphql_url = f"{self.api_url}/graphql"
 
     def request_json(
         self,
@@ -200,6 +223,34 @@ class GitHubClient:
             allow_statuses=(404, 410),
         )
 
+    def list_repo_issue_types(self, repo: str) -> list[dict[str, Any]] | None:
+        """List enabled native GitHub Issue Types for `repo`.
+
+        Returns `None` if the endpoint returns HTTP 404/410 (e.g. older GHES) so
+        callers can fall back to `VALID_ISSUE_TYPES`. Returns `[]` if the endpoint
+        is available but no Issue Types are enabled.
+        """
+        next_url: str | None = f"/repos/{repo}/issue-types?per_page=100"
+        enabled: list[dict[str, Any]] = []
+        first_page = True
+        while next_url:
+            data, headers = self.request_json(
+                "GET", next_url, allow_statuses=(404, 410)
+            )
+            if data is None:
+                return None if first_page else enabled
+            first_page = False
+            if not isinstance(data, list):
+                raise GovernanceError(
+                    f"Expected list response from {next_url}, got {type(data).__name__}."
+                )
+            for item in data:
+                if isinstance(item, dict) and item.get("is_enabled", True) is True:
+                    enabled.append(item)
+            match = LINK_NEXT_RE.search(headers.get("link", ""))
+            next_url = match.group(1) if match else None
+        return enabled
+
     def get_pull_request(self, repo: str, number: int) -> dict[str, Any]:
         data, _ = self.request_json("GET", f"/repos/{repo}/pulls/{number}")
         return data
@@ -214,6 +265,104 @@ class GitHubClient:
         if not sha:
             raise GovernanceError(f"Could not resolve commit SHA for branch '{branch}'.")
         return str(sha)
+
+    def list_matching_refs(self, repo: str, prefix: str) -> list[dict[str, Any]]:
+        """List Git refs matching `prefix` (e.g. `heads/issue/`).
+
+        Gracefully returns `[]` on HTTP 404 or 409 (e.g. empty repository).
+        """
+        encoded = urllib.parse.quote(prefix, safe="/")
+        data, _ = self.request_json(
+            "GET",
+            f"/repos/{repo}/git/matching-refs/{encoded}",
+            allow_statuses=(404, 409),
+        )
+        if isinstance(data, list):
+            return data
+        return []
+
+    def request_graphql(
+        self, query: str, variables: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Execute an authenticated GraphQL query against the GitHub GraphQL API."""
+        data, _ = self.request_json(
+            "POST",
+            self.graphql_url,
+            payload={"query": query, "variables": variables},
+        )
+        if not isinstance(data, dict):
+            raise GovernanceError(
+                f"Expected dict response from GraphQL {self.graphql_url}, "
+                f"got {type(data).__name__}."
+            )
+        errors = data.get("errors")
+        if errors:
+            raise GovernanceError(
+                f"GitHub GraphQL query failed: {json.dumps(errors)}"
+            )
+        result = data.get("data")
+        if not isinstance(result, dict):
+            raise GovernanceError(
+                f"GitHub GraphQL response missing 'data' object: {json.dumps(data)}"
+            )
+        return result
+
+    def get_issue_development_links(self, repo: str, number: int) -> dict[str, Any]:
+        """Fetch an issue's GitHub Development links (`linkedBranches` and PRs)."""
+        if "/" not in repo:
+            raise GovernanceError(
+                f"Invalid repository '{repo}'; expected 'owner/name'."
+            )
+        owner, name = repo.split("/", 1)
+        query = """
+query($owner: String!, $name: String!, $num: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $num) {
+      linkedBranches(first: 100) {
+        nodes {
+          id
+          ref { name }
+        }
+      }
+      closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
+        nodes {
+          number
+          state
+          headRefName
+        }
+      }
+    }
+  }
+}
+""".strip()
+        data = self.request_graphql(
+            query, {"owner": owner, "name": name, "num": int(number)}
+        )
+        issue = (data.get("repository") or {}).get("issue") or {}
+        branch_nodes = ((issue.get("linkedBranches") or {}).get("nodes")) or []
+        pr_nodes = (
+            (issue.get("closedByPullRequestsReferences") or {}).get("nodes")
+        ) or []
+        branches: set[str] = set()
+        for node in branch_nodes:
+            if isinstance(node, dict):
+                ref = node.get("ref")
+                if isinstance(ref, dict) and ref.get("name"):
+                    branches.add(str(ref["name"]))
+        pull_requests: set[int] = set()
+        pull_request_head_refs: set[str] = set()
+        for node in pr_nodes:
+            if isinstance(node, dict):
+                if node.get("number") is not None:
+                    pull_requests.add(int(node["number"]))
+                head_ref = str(node.get("headRefName") or "")
+                if head_ref:
+                    pull_request_head_refs.add(head_ref)
+        return {
+            "branches": branches,
+            "pull_requests": pull_requests,
+            "pull_request_head_refs": pull_request_head_refs,
+        }
 
     def compare_commits(self, repo: str, base_sha: str, head_sha: str) -> dict[str, Any]:
         data, _ = self.request_json(
@@ -243,6 +392,9 @@ class CachedGitHubClient:
         self._parents: dict[tuple[str, int], dict[str, Any] | None] = {}
         self._sub_issues: dict[tuple[str, int], list[dict[str, Any]]] = {}
         self._blocked_by: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        self._dev_links: dict[tuple[str, int], dict[str, Any]] = {}
+        self._matching_refs: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._repo_issue_types: dict[str, list[dict[str, Any]] | None] = {}
 
     def seed_issue(self, repo: str, issue: dict[str, Any]) -> None:
         """Cache a full issue payload already retrieved from a listing endpoint."""
@@ -252,6 +404,14 @@ class CachedGitHubClient:
     def invalidate_parent(self, repo: str, number: int) -> None:
         """Drop a cached parent entry prior to a retry attempt."""
         self._parents.pop((repo, number), None)
+
+    def invalidate_blocked_by(self, repo: str, number: int) -> None:
+        """Drop a cached blocked_by list prior to a retry attempt."""
+        self._blocked_by.pop((repo, number), None)
+
+    def invalidate_dev_links(self, repo: str, number: int) -> None:
+        """Drop a cached Development links entry prior to a retry attempt."""
+        self._dev_links.pop((repo, number), None)
 
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:
         key = (repo, number)
@@ -277,7 +437,8 @@ class CachedGitHubClient:
             subs = self._client.list_sub_issues(repo, number)
             self._sub_issues[key] = subs
             for sub in subs:
-                self.seed_issue(repo, sub)
+                if _is_same_repo_issue(sub, repo):
+                    self.seed_issue(repo, sub)
         return self._sub_issues[key]
 
     def list_blocked_by(self, repo: str, number: int) -> list[dict[str, Any]]:
@@ -285,6 +446,29 @@ class CachedGitHubClient:
         if key not in self._blocked_by:
             self._blocked_by[key] = self._client.list_blocked_by(repo, number)
         return self._blocked_by[key]
+
+    def list_repo_issue_types(self, repo: str) -> list[dict[str, Any]] | None:
+        if repo not in self._repo_issue_types:
+            getter = getattr(self._client, "list_repo_issue_types", None)
+            if callable(getter):
+                self._repo_issue_types[repo] = getter(repo)
+            else:
+                self._repo_issue_types[repo] = None
+        return self._repo_issue_types[repo]
+
+    def list_matching_refs(self, repo: str, prefix: str) -> list[dict[str, Any]]:
+        key = (repo, prefix)
+        if key not in self._matching_refs:
+            self._matching_refs[key] = self._client.list_matching_refs(repo, prefix)
+        return self._matching_refs[key]
+
+    def get_issue_development_links(self, repo: str, number: int) -> dict[str, Any]:
+        key = (repo, number)
+        if key not in self._dev_links:
+            self._dev_links[key] = self._client.get_issue_development_links(
+                repo, number
+            )
+        return self._dev_links[key]
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
@@ -320,12 +504,44 @@ def parse_priority_rank(labels: set[str], issue_num: int) -> int:
 
 def extract_issue_type_name(issue: dict[str, Any]) -> str | None:
     """Return the GitHub Issue Type name if present, otherwise `None`."""
-    issue_type = issue.get("type")
-    if isinstance(issue_type, dict):
-        name = issue_type.get("name")
-        if isinstance(name, str) and name:
-            return name
+    for key in ("type", "issueType"):
+        issue_type = issue.get(key)
+        if isinstance(issue_type, dict):
+            name = issue_type.get("name")
+            if isinstance(name, str) and name.strip():
+                return name
+        elif isinstance(issue_type, str) and issue_type.strip():
+            return issue_type
     return None
+
+
+def _extract_actor_logins(raw: Any) -> list[str]:
+    """Extract non-empty actor login strings from REST lists, GraphQL connections, or dicts."""
+    if raw is None:
+        return []
+    if isinstance(raw, dict):
+        if "nodes" in raw and isinstance(raw["nodes"], list):
+            items: list[Any] = raw["nodes"]
+        else:
+            login = str(raw.get("login") or "").strip()
+            return [login] if login else []
+    elif isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, str):
+        val = raw.strip()
+        return [val] if val else []
+    else:
+        return []
+
+    logins: list[str] = []
+    for entry in items:
+        if isinstance(entry, dict):
+            login = str(entry.get("login") or "").strip()
+            if login:
+                logins.append(login)
+        elif isinstance(entry, str) and entry.strip():
+            logins.append(entry.strip())
+    return logins
 
 
 def validate_assignees(
@@ -334,27 +550,236 @@ def validate_assignees(
     number: int,
     require_assignee: bool = True,
 ) -> None:
-    """Require a governed issue or PR to carry at least one assignee."""
+    """Require a governed issue or PR to carry at least one valid assignee/assignedActor."""
     if not require_assignee:
         return
-    if not bool(resource.get("assignees")):
-        raise GovernanceError(f"{kind} #{number} must have at least one assignee.")
+    for field in ("assignees", "assignedActors", "assignee"):
+        if _extract_actor_logins(resource.get(field)):
+            return
+    raise GovernanceError(f"{kind} #{number} must have at least one assignee.")
+
+
+def _extract_dev_link_sets(
+    dev_links: dict[str, Any],
+) -> tuple[set[str], set[int], set[str]]:
+    """Normalize Development links into `(branches, pull_requests, pull_request_head_refs)`."""
+    branches = {str(b) for b in (dev_links.get("branches") or ()) if b}
+    pr_numbers: set[int] = set()
+    pr_head_refs: set[str] = {
+        str(ref) for ref in (dev_links.get("pull_request_head_refs") or ()) if ref
+    }
+    for pr_ref in dev_links.get("pull_requests") or ():
+        if isinstance(pr_ref, dict):
+            if pr_ref.get("number") is not None:
+                pr_numbers.add(int(pr_ref["number"]))
+            head_ref = str(pr_ref.get("headRefName") or "")
+            if head_ref:
+                pr_head_refs.add(head_ref)
+        elif isinstance(pr_ref, int) and not isinstance(pr_ref, bool):
+            pr_numbers.add(pr_ref)
+        elif isinstance(pr_ref, str) and pr_ref.isdigit():
+            pr_numbers.add(int(pr_ref))
+    return branches, pr_numbers, pr_head_refs
+
+
+def is_branch_or_pr_linked(
+    dev_links: dict[str, Any],
+    branch_name: str,
+    pr_number: int | None = None,
+) -> bool:
+    """Return True if the PR (when given) or branch is linked in GitHub Development.
+
+    When `pr_number` is provided, the PR itself must appear in
+    `closedByPullRequestsReferences` (`pull_requests`) so a stale or unrelated
+    `linkedBranch` cannot mask an unlinked PR.
+    When `pr_number` is None (branch-only check), `branch_name` is linked iff it
+    appears in `linkedBranches` OR matches a linked PR's `headRefName` (handling
+    GitHub's branch -> PR auto-promotion).
+    """
+    branches, pr_numbers, pr_head_refs = _extract_dev_link_sets(dev_links)
+    if pr_number is not None:
+        return int(pr_number) in pr_numbers
+    return branch_name in branches or branch_name in pr_head_refs
+
+
+def validate_development_link(
+    client: Any,
+    repo: str,
+    issue_num: int,
+    kind: str,
+    branch_name: str,
+    pr_number: int | None = None,
+    require_dev_link: bool = True,
+    retry_attempts: int = 1,
+    retry_delay_s: float = 2.0,
+) -> None:
+    """Verify an issue is linked to its branch/PR in GitHub's Development setting."""
+    if not require_dev_link:
+        return
+    attempts = max(1, int(retry_attempts))
+    for attempt in range(attempts):
+        if attempt > 0 and isinstance(client, CachedGitHubClient):
+            client.invalidate_dev_links(repo, issue_num)
+        dev_links = client.get_issue_development_links(repo, issue_num)
+        if is_branch_or_pr_linked(dev_links, branch_name, pr_number=pr_number):
+            return
+        if attempt + 1 < attempts and retry_delay_s > 0:
+            time.sleep(retry_delay_s)
+
+    if pr_number is not None:
+        raise GovernanceError(
+            f"{kind} #{issue_num} is not linked to PR #{pr_number} (branch '{branch_name}') "
+            "in its GitHub Development setting (closedByPullRequestsReferences). "
+            f"Link the PR via 'scripts/epic-ctl.sh link-dev {issue_num} {pr_number}'."
+        )
+    raise GovernanceError(
+        f"{kind} #{issue_num} is not linked to branch '{branch_name}' in its GitHub Development "
+        "setting (linkedBranches / closedByPullRequestsReferences). Create/link the branch "
+        "via 'gh issue develop', 'scripts/epic-ctl.sh start-sub', or "
+        f"'scripts/epic-ctl.sh link-branch {issue_num} {branch_name}'."
+    )
+
+
+def _list_active_branches_for_issue(
+    client: Any,
+    repo: str,
+    issue_num: int,
+    ref_prefix: str,
+    branch_re: re.Pattern[str],
+) -> list[str]:
+    """Return sorted active branch names under `ref_prefix` matching `issue_num`."""
+    matching_refs = client.list_matching_refs(repo, ref_prefix)
+    active_branches: list[str] = []
+    for ref_obj in matching_refs:
+        if not isinstance(ref_obj, dict):
+            continue
+        ref_name = str(ref_obj.get("ref") or "")
+        if not ref_name.startswith("refs/heads/"):
+            continue
+        branch_name = ref_name[len("refs/heads/") :]
+        match = branch_re.match(branch_name)
+        if match and int(match.group(1)) == issue_num:
+            active_branches.append(branch_name)
+    return sorted(set(active_branches))
+
+
+def validate_sub_issue_active_branch_links(
+    client: Any,
+    repo: str,
+    issue_num: int,
+    issue: dict[str, Any],
+    require_dev_link: bool = True,
+    exclude_branches: set[str] | None = None,
+) -> None:
+    """When an open sub-issue has live `issue/<num>-*` branch(es), require Development links."""
+    if not require_dev_link:
+        return
+    if str(issue.get("state") or "").lower() != "open":
+        return
+
+    excluded = exclude_branches or set()
+    active_branches = [
+        branch_name
+        for branch_name in _list_active_branches_for_issue(
+            client, repo, issue_num, "heads/issue/", ISSUE_BRANCH_RE
+        )
+        if branch_name not in excluded
+    ]
+
+    for branch_name in active_branches:
+        validate_development_link(
+            client,
+            repo,
+            issue_num,
+            "Sub-issue",
+            branch_name,
+            require_dev_link=True,
+            retry_attempts=1,
+            retry_delay_s=0.0,
+        )
+
+
+def validate_super_issue_active_branch_links(
+    client: Any,
+    repo: str,
+    issue_num: int,
+    issue: dict[str, Any],
+    require_dev_link: bool = True,
+    exclude_branches: set[str] | None = None,
+) -> None:
+    """When an open super-issue has live `epic/<num>-*` branch(es), require Development links."""
+    if not require_dev_link:
+        return
+    if str(issue.get("state") or "").lower() != "open":
+        return
+
+    excluded = exclude_branches or set()
+    active_branches = [
+        branch_name
+        for branch_name in _list_active_branches_for_issue(
+            client, repo, issue_num, "heads/epic/", EPIC_BRANCH_RE
+        )
+        if branch_name not in excluded
+    ]
+
+    for branch_name in active_branches:
+        validate_development_link(
+            client,
+            repo,
+            issue_num,
+            "Super-issue",
+            branch_name,
+            require_dev_link=True,
+            retry_attempts=1,
+            retry_delay_s=0.0,
+        )
+
+
+def resolve_allowed_issue_types(client: Any, repo: str) -> frozenset[str]:
+    """Return enabled Issue Type names for `repo`, falling back to `VALID_ISSUE_TYPES`."""
+    getter = getattr(client, "list_repo_issue_types", None)
+    raw_types = getter(repo) if callable(getter) else None
+    if raw_types is None:
+        return VALID_ISSUE_TYPES
+    names: set[str] = set()
+    for entry in raw_types:
+        if isinstance(entry, dict):
+            if entry.get("is_enabled", True) is not True:
+                continue
+            name = entry.get("name")
+            if isinstance(name, str) and name.strip():
+                names.add(name)
+        elif isinstance(entry, str) and entry.strip():
+            names.add(entry)
+    if not names:
+        raise GovernanceError(
+            f"Repository '{repo}' has no enabled GitHub Issue Types. "
+            "Enable Issue Types under Settings -> Planning -> Issue types "
+            "(or opt out explicitly with --no-require-issue-type)."
+        )
+    return frozenset(names)
 
 
 def validate_issue_type(
     issue: dict[str, Any],
     kind: str,
     number: int,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    allowed_types: frozenset[str] | set[str] | None = None,
 ) -> None:
-    """When enabled, require a governed issue to have a canonical GitHub Issue Type."""
+    """When enabled, require a governed issue to have an enabled GitHub Issue Type."""
     if not require_issue_type:
         return
+    valid_types = (
+        frozenset(allowed_types)
+        if allowed_types is not None
+        else VALID_ISSUE_TYPES
+    )
     type_name = extract_issue_type_name(issue)
-    if type_name not in VALID_ISSUE_TYPES:
+    if not type_name or type_name not in valid_types:
         raise GovernanceError(
             f"{kind} #{number} must have a valid Issue Type in "
-            f"{sorted(VALID_ISSUE_TYPES)}; found {type_name!r}."
+            f"{sorted(valid_types)}; found {type_name!r}."
         )
 
 
@@ -404,6 +829,52 @@ def fetch_parent_with_retry(
     return None
 
 
+def validate_super_blocked_by_sub_issues(
+    client: Any,
+    repo: str,
+    super_num: int,
+    sub_issues: list[dict[str, Any]],
+    require_super_blocked_by: bool = True,
+    retry_blocked_by: bool = False,
+    retry_attempts: int = 6,
+    retry_delay_s: float = 2.0,
+) -> None:
+    """Verify every same-repo sub-issue in `sub_issues` is in `super_num`'s `blocked_by`."""
+    if not require_super_blocked_by:
+        return
+    same_repo_sub_nums = {
+        int(sub["number"])
+        for sub in sub_issues
+        if "number" in sub and _is_same_repo_issue(sub, repo)
+    }
+    if not same_repo_sub_nums:
+        return
+
+    attempts = max(1, int(retry_attempts)) if retry_blocked_by else 1
+    missing: list[int] = []
+    for attempt in range(attempts):
+        if attempt > 0 and isinstance(client, CachedGitHubClient):
+            client.invalidate_blocked_by(repo, super_num)
+        blockers = client.list_blocked_by(repo, super_num)
+        same_repo_blocker_nums = {
+            int(b["number"])
+            for b in blockers
+            if "number" in b and _is_same_repo_issue(b, repo)
+        }
+        missing = sorted(same_repo_sub_nums - same_repo_blocker_nums)
+        if not missing:
+            return
+        if attempt + 1 < attempts and retry_delay_s > 0:
+            time.sleep(retry_delay_s)
+
+    missing_refs = ", ".join(f"#{n}" for n in missing)
+    raise GovernanceError(
+        f"Super-issue #{super_num} must be blocked-by all of its sub-issues; "
+        f"missing blocked_by link(s) for {missing_refs}. "
+        f"Run 'scripts/epic-ctl.sh sync-super-blockers {super_num}' to repair."
+    )
+
+
 def validate_super_issue_labels(labels: set[str], issue_num: int) -> None:
     """Verify exact super-issue label invariants."""
     missing = sorted(SUPER_LABELS - labels)
@@ -427,7 +898,10 @@ def validate_sub_issue(
     retry_delay_s: float = 2.0,
     issue_data: dict[str, Any] | None = None,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    retry_blocked_by: bool | None = None,
     prefetched_parent: dict[str, Any] | None = None,
     parent_fetched: bool = False,
     prefetched_sub_issues: list[dict[str, Any]] | None = None,
@@ -448,8 +922,15 @@ def validate_sub_issue(
         )
     parse_priority_rank(labels, issue_num)
     validate_assignees(issue, "Sub-issue", issue_num, require_assignee=require_assignee)
+    allowed_types = (
+        resolve_allowed_issue_types(client, repo) if require_issue_type else None
+    )
     validate_issue_type(
-        issue, "Sub-issue", issue_num, require_issue_type=require_issue_type
+        issue,
+        "Sub-issue",
+        issue_num,
+        require_issue_type=require_issue_type,
+        allowed_types=allowed_types,
     )
 
     if parent_fetched:
@@ -484,7 +965,11 @@ def validate_sub_issue(
         parent_live, "Super-issue", parent_num, require_assignee=require_assignee
     )
     validate_issue_type(
-        parent_live, "Super-issue", parent_num, require_issue_type=require_issue_type
+        parent_live,
+        "Super-issue",
+        parent_num,
+        require_issue_type=require_issue_type,
+        allowed_types=allowed_types,
     )
 
     nested_children = (
@@ -498,6 +983,25 @@ def validate_sub_issue(
             f"Nested sub-issue detected: sub-issue #{issue_num} owns child sub-issues {child_nums}."
         )
 
+    if (
+        require_super_blocked_by
+        and _is_same_repo_issue(issue, repo)
+        and _is_same_repo_issue(parent, repo)
+        and _is_same_repo_issue(parent_live, repo)
+    ):
+        effective_retry_blocked_by = (
+            retry_parent_link if retry_blocked_by is None else retry_blocked_by
+        )
+        validate_super_blocked_by_sub_issues(
+            client,
+            repo,
+            parent_num,
+            [issue],
+            require_super_blocked_by=True,
+            retry_blocked_by=effective_retry_blocked_by,
+            retry_delay_s=retry_delay_s,
+        )
+
     body = issue.get("body") or ""
     super_refs = [int(num) for num in SUPER_REF_RE.findall(body)]
     if super_refs and any(ref != parent_num for ref in super_refs):
@@ -505,6 +1009,10 @@ def validate_sub_issue(
             f"Sub-issue #{issue_num} body references Super-Issue {super_refs}, "
             f"but native parent is #{parent_num}."
         )
+
+    validate_sub_issue_active_branch_links(
+        client, repo, issue_num, issue, require_dev_link=require_dev_link
+    )
 
     return issue
 
@@ -521,7 +1029,8 @@ def validate_intra_epic_deadlocks(
     super-issue) AND `#B` sorts AFTER `#A` in FIFO `(int(P<n>), created_at, number)`
     order (`P0..Pn`, where `P0` is highest), neither issue can legally merge first.
     """
-    open_queue = sort_open_sub_issues_fifo(sub_issues)
+    same_repo_subs = [s for s in sub_issues if _is_same_repo_issue(s, repo)]
+    open_queue = sort_open_sub_issues_fifo(same_repo_subs)
     if len(open_queue) < 2:
         return
 
@@ -559,7 +1068,10 @@ def validate_super_issue(
     retry_delay_s: float = 2.0,
     issue_data: dict[str, Any] | None = None,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    retry_blocked_by: bool | None = None,
     check_dependency_deadlocks: bool = True,
     prefetched_parent: dict[str, Any] | None = None,
     parent_fetched: bool = False,
@@ -572,8 +1084,15 @@ def validate_super_issue(
     validate_assignees(
         issue, "Super-issue", issue_num, require_assignee=require_assignee
     )
+    allowed_types = (
+        resolve_allowed_issue_types(client, repo) if require_issue_type else None
+    )
     validate_issue_type(
-        issue, "Super-issue", issue_num, require_issue_type=require_issue_type
+        issue,
+        "Super-issue",
+        issue_num,
+        require_issue_type=require_issue_type,
+        allowed_types=allowed_types,
     )
 
     parent = prefetched_parent if parent_fetched else client.get_issue_parent(repo, issue_num)
@@ -589,11 +1108,33 @@ def validate_super_issue(
         else client.list_sub_issues(repo, issue_num)
     )
     if require_sub_issues and not sub_issues:
+        if require_super_blocked_by:
+            raise GovernanceError(
+                f"Super-issue #{issue_num} must own at least one sub-issue and be "
+                f"blocked-by its sub-issue(s). Add sub-issues via "
+                f"'scripts/epic-ctl.sh add-sub {issue_num} ...' and run "
+                f"'scripts/epic-ctl.sh sync-super-blockers {issue_num}'."
+            )
         raise GovernanceError(
             f"Super-issue #{issue_num} must own at least one sub-issue before PR validation."
         )
 
+    effective_retry_blocked_by = (
+        retry_parent_link if retry_blocked_by is None else retry_blocked_by
+    )
+    validate_super_blocked_by_sub_issues(
+        client,
+        repo,
+        issue_num,
+        sub_issues,
+        require_super_blocked_by=require_super_blocked_by,
+        retry_blocked_by=effective_retry_blocked_by,
+        retry_delay_s=retry_delay_s,
+    )
+
     for child in sub_issues:
+        if not _is_same_repo_issue(child, repo):
+            continue
         validate_sub_issue(
             client,
             repo,
@@ -604,7 +1145,14 @@ def validate_super_issue(
             issue_data=child,
             require_assignee=require_assignee,
             require_issue_type=require_issue_type,
+            require_dev_link=require_dev_link,
+            require_super_blocked_by=require_super_blocked_by,
+            retry_blocked_by=False,
         )
+
+    validate_super_issue_active_branch_links(
+        client, repo, issue_num, issue, require_dev_link=require_dev_link
+    )
 
     if check_dependency_deadlocks:
         validate_intra_epic_deadlocks(client, repo, issue_num, sub_issues)
@@ -619,7 +1167,10 @@ def validate_governed_issue(
     retry_parent_link: bool = False,
     retry_delay_s: float = 2.0,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    require_sub_issues: bool = False,
     issue_data: dict[str, Any] | None = None,
     audited: set[int] | None = None,
 ) -> str:
@@ -650,12 +1201,15 @@ def validate_governed_issue(
             client,
             repo,
             issue_num,
-            require_sub_issues=False,
+            require_sub_issues=require_sub_issues,
             retry_parent_link=False,
             retry_delay_s=retry_delay_s,
             issue_data=issue,
             require_assignee=require_assignee,
             require_issue_type=require_issue_type,
+            require_dev_link=require_dev_link,
+            require_super_blocked_by=require_super_blocked_by,
+            retry_blocked_by=retry_parent_link,
             check_dependency_deadlocks=True,
             prefetched_parent=parent,
             parent_fetched=True,
@@ -664,7 +1218,8 @@ def validate_governed_issue(
         if audited is not None:
             audited.add(issue_num)
             for child in validated_subs:
-                audited.add(int(child["number"]))
+                if _is_same_repo_issue(child, repo):
+                    audited.add(int(child["number"]))
         return "super-issue"
     if has_sub_markers:
         validate_sub_issue(
@@ -676,6 +1231,9 @@ def validate_governed_issue(
             issue_data=issue,
             require_assignee=require_assignee,
             require_issue_type=require_issue_type,
+            require_dev_link=require_dev_link,
+            require_super_blocked_by=require_super_blocked_by,
+            retry_blocked_by=retry_parent_link,
             prefetched_parent=parent,
             parent_fetched=True,
             prefetched_sub_issues=sub_issues,
@@ -760,7 +1318,10 @@ def cmd_enforce_issues(
     rerun_open_prs: bool,
     retry_delay_s: float = 2.0,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    require_sub_issues: bool | None = None,
     rerun_workflow: str | None = None,
 ) -> int:
     """Execute `enforce-issues` governance audit."""
@@ -768,6 +1329,11 @@ def cmd_enforce_issues(
         client if isinstance(client, CachedGitHubClient) else CachedGitHubClient(client)
     )
     trigger_retry = event_name == "issues"
+    effective_require_sub_issues = (
+        require_sub_issues
+        if require_sub_issues is not None
+        else (event_name != "issues")
+    )
     audited: set[int] = set()
 
     if event_name == "issues" and event_path:
@@ -784,6 +1350,9 @@ def cmd_enforce_issues(
                 retry_delay_s=retry_delay_s,
                 require_assignee=require_assignee,
                 require_issue_type=require_issue_type,
+                require_dev_link=require_dev_link,
+                require_super_blocked_by=require_super_blocked_by,
+                require_sub_issues=effective_require_sub_issues,
                 audited=audited,
             )
             print(f"Validated trigger issue #{issue_num} ({kind}).")
@@ -811,6 +1380,9 @@ def cmd_enforce_issues(
             retry_delay_s=retry_delay_s,
             require_assignee=require_assignee,
             require_issue_type=require_issue_type,
+            require_dev_link=require_dev_link,
+            require_super_blocked_by=require_super_blocked_by,
+            require_sub_issues=effective_require_sub_issues,
             issue_data=open_issue,
             audited=audited,
         )
@@ -868,10 +1440,14 @@ def validate_leaf_pr(
     super_num: int,
     sub_num: int,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    retry_delay_s: float = 2.0,
 ) -> int:
     """Validate a leaf PR (`issue/<sub_num>-<slug>` -> `epic/<super_num>-<slug>`)."""
     base_ref = str(pr["base"]["ref"])
+    head_ref = str(pr["head"]["ref"])
     head_sha = str(pr["head"]["sha"])
     title = pr.get("title") or ""
     body = pr.get("body") or ""
@@ -887,7 +1463,7 @@ def validate_leaf_pr(
     cmp_leaf = client.compare_commits(repo, base_tip_sha, head_sha)
     if int(cmp_leaf.get("ahead_by", 0)) < 1 or int(cmp_leaf.get("behind_by", 0)) != 0:
         raise GovernanceError(
-            f"Branch '{pr['head']['ref']}' must be strictly ahead of the current tip of "
+            f"Branch '{head_ref}' must be strictly ahead of the current tip of "
             f"'{base_ref}' (ahead_by={cmp_leaf.get('ahead_by')}, behind_by={cmp_leaf.get('behind_by')})."
         )
 
@@ -905,12 +1481,15 @@ def validate_leaf_pr(
         require_sub_issues=True,
         require_assignee=require_assignee,
         require_issue_type=require_issue_type,
+        require_dev_link=False,
+        require_super_blocked_by=require_super_blocked_by,
         check_dependency_deadlocks=False,
     )
     if super_issue.get("state") != "open":
         raise GovernanceError(f"Super-issue #{super_num} must be open.")
 
-    sub_by_num = {int(s["number"]): s for s in all_subs}
+    same_repo_subs = [s for s in all_subs if _is_same_repo_issue(s, repo)]
+    sub_by_num = {int(s["number"]): s for s in same_repo_subs}
     if sub_num not in sub_by_num:
         raise GovernanceError(
             f"Sub-issue #{sub_num} is not a direct child of super-issue #{super_num}."
@@ -920,7 +1499,7 @@ def validate_leaf_pr(
             f"Sub-issue #{sub_num} must be open while its PR is pending."
         )
 
-    queue = sort_open_sub_issues_fifo(all_subs)
+    queue = sort_open_sub_issues_fifo(same_repo_subs)
     if not queue:
         raise GovernanceError(
             f"Super-issue #{super_num} has no open sub-issues in queue."
@@ -957,6 +1536,26 @@ def validate_leaf_pr(
             "Resolve open blocking dependencies before merging."
         )
 
+    validate_development_link(
+        client,
+        repo,
+        sub_num,
+        "Sub-issue",
+        head_ref,
+        pr_number=int(pr["number"]),
+        require_dev_link=require_dev_link,
+        retry_attempts=4,
+        retry_delay_s=retry_delay_s,
+    )
+    validate_sub_issue_active_branch_links(
+        client,
+        repo,
+        sub_num,
+        sub_by_num[sub_num],
+        require_dev_link=require_dev_link,
+        exclude_branches={head_ref},
+    )
+
     print(
         f"validate-pr passed for leaf PR #{pr['number']}: "
         f"#{sub_num} is head-of-queue under Super-Issue #{super_num}."
@@ -972,7 +1571,10 @@ def validate_final_integration_pr(
     main_sha: str,
     super_num: int,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    retry_delay_s: float = 2.0,
 ) -> int:
     """Validate final integration PR (`epic/<super_num>-<slug>` -> `<default_branch>`)."""
     head_ref = str(pr["head"]["ref"])
@@ -1004,6 +1606,8 @@ def validate_final_integration_pr(
         require_sub_issues=True,
         require_assignee=require_assignee,
         require_issue_type=require_issue_type,
+        require_dev_link=False,
+        require_super_blocked_by=require_super_blocked_by,
         check_dependency_deadlocks=False,
     )
     if super_issue.get("state") != "open":
@@ -1015,6 +1619,45 @@ def validate_final_integration_pr(
             f"Final integration PR into '{main_branch}' blocked: super-issue #{super_num} "
             f"still has open sub-issues {open_subs}."
         )
+
+    super_blockers = client.list_blocked_by(repo, super_num)
+    open_super_blockers = sorted(
+        {
+            _format_blocker_ref(blocker, repo)
+            for blocker in super_blockers
+            if str(blocker.get("state", "")).lower() == "open" and "number" in blocker
+        },
+        key=lambda ref: (
+            ref.split("#")[0],
+            int(ref.split("#")[1]),
+        ),
+    )
+    if open_super_blockers:
+        raise GovernanceError(
+            f"Final integration PR into '{main_branch}' blocked: super-issue #{super_num} "
+            f"is blocked by open issue(s): {', '.join(open_super_blockers)}. "
+            "Resolve open blocking dependencies before merging."
+        )
+
+    validate_development_link(
+        client,
+        repo,
+        super_num,
+        "Super-issue",
+        head_ref,
+        pr_number=int(pr["number"]),
+        require_dev_link=require_dev_link,
+        retry_attempts=4,
+        retry_delay_s=retry_delay_s,
+    )
+    validate_super_issue_active_branch_links(
+        client,
+        repo,
+        super_num,
+        super_issue,
+        require_dev_link=require_dev_link,
+        exclude_branches={head_ref},
+    )
 
     print(
         f"validate-pr passed for final integration PR #{pr['number']} "
@@ -1029,8 +1672,11 @@ def cmd_validate_pr(
     pr_number: int,
     main_branch: str,
     require_assignee: bool = True,
-    require_issue_type: bool = False,
+    require_issue_type: bool = True,
     allow_non_epic_prs: bool = False,
+    require_dev_link: bool = True,
+    require_super_blocked_by: bool = True,
+    retry_delay_s: float = 2.0,
 ) -> int:
     """Execute `validate-pr` topology, hierarchy, and Priority-FIFO checks."""
     cached_client: Any = (
@@ -1071,6 +1717,9 @@ def cmd_validate_pr(
             sub_num=int(m_issue_head.group(1)),
             require_assignee=require_assignee,
             require_issue_type=require_issue_type,
+            require_dev_link=require_dev_link,
+            require_super_blocked_by=require_super_blocked_by,
+            retry_delay_s=retry_delay_s,
         )
 
     if base_ref == main_branch:
@@ -1094,6 +1743,9 @@ def cmd_validate_pr(
             super_num=int(m_epic_head.group(1)),
             require_assignee=require_assignee,
             require_issue_type=require_issue_type,
+            require_dev_link=require_dev_link,
+            require_super_blocked_by=require_super_blocked_by,
+            retry_delay_s=retry_delay_s,
         )
 
     raise GovernanceError(
@@ -1127,14 +1779,86 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_issues.add_argument(
-        "--no-require-assignee",
+        "--require-assignee",
+        dest="require_assignee",
         action="store_true",
+        help="(Default) Require governed issues to have at least one assignee",
+    )
+    p_issues.add_argument(
+        "--no-require-assignee",
+        dest="require_assignee",
+        action="store_false",
         help="Disable requirement that governed issues have at least one assignee",
     )
     p_issues.add_argument(
-        "--require-issue-type",
+        "--require-dev-link",
+        dest="require_dev_link",
         action="store_true",
-        help="Require governed issues to have a canonical Issue Type (Task, Bug, Feature)",
+        help=(
+            "(Default) Require open issues with live issue/* or epic/* branches "
+            "to be linked in their GitHub Development setting"
+        ),
+    )
+    p_issues.add_argument(
+        "--no-require-dev-link",
+        dest="require_dev_link",
+        action="store_false",
+        help=(
+            "Disable requirement that open issues with live issue/* or epic/* branches "
+            "be linked in their GitHub Development setting"
+        ),
+    )
+    p_issues.add_argument(
+        "--require-issue-type",
+        dest="require_issue_type",
+        action="store_true",
+        help=(
+            "(Default; backward-compatible alias) Require governed issues to have "
+            "an enabled native GitHub Issue Type"
+        ),
+    )
+    p_issues.add_argument(
+        "--no-require-issue-type",
+        dest="require_issue_type",
+        action="store_false",
+        help="Disable requirement that governed issues have an enabled GitHub Issue Type",
+    )
+    p_issues.add_argument(
+        "--require-super-blocked-by",
+        dest="require_super_blocked_by",
+        action="store_true",
+        help=(
+            "(Default) Require every super-issue to be blocked-by all of its "
+            "same-repo sub-issues"
+        ),
+    )
+    p_issues.add_argument(
+        "--no-require-super-blocked-by",
+        dest="require_super_blocked_by",
+        action="store_false",
+        help="Disable requirement that super-issues be blocked-by all of their sub-issues",
+    )
+    p_issues.add_argument(
+        "--require-sub-issues",
+        dest="require_sub_issues",
+        action="store_true",
+        help=(
+            "Require super-issues to own >= 1 sub-issue even on `issues` events "
+            "(enabled automatically on `schedule` and `workflow_dispatch`)"
+        ),
+    )
+    p_issues.add_argument(
+        "--no-require-sub-issues",
+        dest="require_sub_issues",
+        action="store_false",
+        help="Allow super-issues with zero sub-issues during `enforce-issues` audits",
+    )
+    p_issues.set_defaults(
+        require_assignee=True,
+        require_dev_link=True,
+        require_issue_type=True,
+        require_super_blocked_by=True,
+        require_sub_issues=None,
     )
 
     p_pr = sub.add_parser("validate-pr", help="Validate PR topology and P0..Pn FIFO gate")
@@ -1142,14 +1866,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_pr.add_argument("--pr", required=True, type=int, help="Pull Request number")
     p_pr.add_argument("--main-branch", default="main", help="Default repository branch")
     p_pr.add_argument(
-        "--no-require-assignee",
+        "--require-assignee",
+        dest="require_assignee",
         action="store_true",
+        help="(Default) Require governed PRs and issues to have at least one assignee",
+    )
+    p_pr.add_argument(
+        "--no-require-assignee",
+        dest="require_assignee",
+        action="store_false",
         help="Disable requirement that governed PRs and issues have at least one assignee",
     )
     p_pr.add_argument(
-        "--require-issue-type",
+        "--require-dev-link",
+        dest="require_dev_link",
         action="store_true",
-        help="Require governed issues to have a canonical Issue Type (Task, Bug, Feature)",
+        help=(
+            "(Default) Require governed PRs and active branches to be linked in "
+            "GitHub's Development setting"
+        ),
+    )
+    p_pr.add_argument(
+        "--no-require-dev-link",
+        dest="require_dev_link",
+        action="store_false",
+        help=(
+            "Disable requirement that governed PRs/branches be linked to their "
+            "issue in GitHub's Development setting"
+        ),
+    )
+    p_pr.add_argument(
+        "--require-issue-type",
+        dest="require_issue_type",
+        action="store_true",
+        help=(
+            "(Default; backward-compatible alias) Require governed issues to have "
+            "an enabled native GitHub Issue Type"
+        ),
+    )
+    p_pr.add_argument(
+        "--no-require-issue-type",
+        dest="require_issue_type",
+        action="store_false",
+        help="Disable requirement that governed issues have an enabled GitHub Issue Type",
+    )
+    p_pr.add_argument(
+        "--require-super-blocked-by",
+        dest="require_super_blocked_by",
+        action="store_true",
+        help=(
+            "(Default) Require super-issues to be blocked-by all of their "
+            "same-repo sub-issues"
+        ),
+    )
+    p_pr.add_argument(
+        "--no-require-super-blocked-by",
+        dest="require_super_blocked_by",
+        action="store_false",
+        help="Disable requirement that super-issues be blocked-by all of their sub-issues",
     )
     p_pr.add_argument(
         "--allow-non-epic-prs",
@@ -1158,6 +1932,12 @@ def build_parser() -> argparse.ArgumentParser:
             "Allow PRs whose head branch does not start with 'epic/' or 'issue/' "
             "(e.g., Dependabot or chore PRs targeting the default branch)"
         ),
+    )
+    p_pr.set_defaults(
+        require_assignee=True,
+        require_dev_link=True,
+        require_issue_type=True,
+        require_super_blocked_by=True,
     )
 
     return parser
@@ -1176,8 +1956,11 @@ def main(argv: list[str] | None = None) -> int:
                 event_name=args.event_name,
                 event_path=args.event_path or None,
                 rerun_open_prs=bool(args.rerun_open_prs),
-                require_assignee=not bool(args.no_require_assignee),
+                require_assignee=bool(args.require_assignee),
                 require_issue_type=bool(args.require_issue_type),
+                require_dev_link=bool(args.require_dev_link),
+                require_super_blocked_by=bool(args.require_super_blocked_by),
+                require_sub_issues=args.require_sub_issues,
                 rerun_workflow=args.rerun_workflow or None,
             )
         if args.command == "validate-pr":
@@ -1186,9 +1969,11 @@ def main(argv: list[str] | None = None) -> int:
                 repo=args.repo,
                 pr_number=int(args.pr),
                 main_branch=args.main_branch,
-                require_assignee=not bool(args.no_require_assignee),
+                require_assignee=bool(args.require_assignee),
                 require_issue_type=bool(args.require_issue_type),
                 allow_non_epic_prs=bool(args.allow_non_epic_prs),
+                require_dev_link=bool(args.require_dev_link),
+                require_super_blocked_by=bool(args.require_super_blocked_by),
             )
     except GovernanceError as exc:
         print(f"GOVERNANCE ERROR: {exc}", file=sys.stderr)
