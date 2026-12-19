@@ -235,7 +235,7 @@ class _FakeHTTPResponse:
 class GovernanceTests(unittest.TestCase):
     """Comprehensive unit tests for issue hierarchy, metadata, deps, and FIFO PR gates."""
 
-    REPO = "ncouture/github-epic"
+    REPO = "acme/demo"
 
     def _seed_standard_epic(
         self,
