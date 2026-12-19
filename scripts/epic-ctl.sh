@@ -10,6 +10,7 @@ REPO_NWO=""
 REPO_OWNER=""
 REPO_NAME=""
 GH_LOGIN=""
+GH_LOGIN_ERROR=""
 DEFAULT_ASSIGNEE=""
 DEFAULT_ASSIGNEE_SOURCE=""
 CODEOWNERS_FOUND_PATH=""
@@ -428,12 +429,43 @@ resolve_repo() {
   fi
 }
 
-resolve_login() {
-  if [[ -z "${GH_LOGIN}" ]]; then
-    GH_LOGIN="$(gh api user --jq '.login')"
-    if [[ -z "${GH_LOGIN}" ]]; then
-      die "Could not resolve authenticated GitHub login via 'gh api user'."
+validate_assignee_login() {
+  local login="$1"
+  local context="${2:-assignee}"
+  if [[ -z "${login}" || "${login}" == "null" || "${login}" == @* || "${login}" == *$'\n'* || "${login}" =~ [[:space:]] ]]; then
+    die "Invalid ${context} login '${login:-<empty>}': expected a bare GitHub username (never empty, 'null', or '@'-prefixed)."
+  fi
+}
+
+try_resolve_login() {
+  GH_LOGIN_ERROR=""
+  if [[ -n "${GH_LOGIN}" ]]; then
+    if [[ "${GH_LOGIN}" == "null" || "${GH_LOGIN}" == @* || "${GH_LOGIN}" == *$'\n'* || "${GH_LOGIN}" =~ [[:space:]] ]]; then
+      GH_LOGIN_ERROR="Invalid cached GitHub login '${GH_LOGIN}' (expected a bare username, never empty, 'null', or '@'-prefixed)."
+      GH_LOGIN=""
+      return 1
     fi
+    return 0
+  fi
+
+  local out="" rc=0
+  out="$(gh api user --jq '.login // ""' 2>&1)" || rc=$?
+  out="${out%$'\r'}"
+  if (( rc != 0 )); then
+    GH_LOGIN_ERROR="Could not resolve authenticated GitHub username via 'gh api user' (exit ${rc}): ${out}"
+    return 1
+  fi
+  if [[ -z "${out}" || "${out}" == "null" || "${out}" == @* || "${out}" == *$'\n'* || "${out}" =~ [[:space:]] ]]; then
+    GH_LOGIN_ERROR="Invalid authenticated GitHub username '${out:-<empty>}' returned by 'gh api user' (expected a bare username, never empty, 'null', or '@'-prefixed)."
+    return 1
+  fi
+  GH_LOGIN="${out}"
+  return 0
+}
+
+resolve_login() {
+  if ! try_resolve_login; then
+    die "${GH_LOGIN_ERROR} Authenticate a user account via 'gh auth login', or configure an assignable individual default owner in CODEOWNERS."
   fi
 }
 
@@ -543,6 +575,7 @@ is_user_assignable() {
 # falling back to the authenticated gh user login.
 resolve_default_assignee() {
   if [[ -n "${DEFAULT_ASSIGNEE}" ]]; then
+    validate_assignee_login "${DEFAULT_ASSIGNEE}" "default assignee"
     return 0
   fi
   resolve_repo
@@ -559,6 +592,7 @@ resolve_default_assignee() {
 
     for candidate in "${candidates[@]+"${candidates[@]}"}"; do
       if is_user_assignable "${candidate}"; then
+        validate_assignee_login "${candidate}" "default CODEOWNER"
         DEFAULT_ASSIGNEE="${candidate}"
         DEFAULT_ASSIGNEE_SOURCE="default CODEOWNER from ${CODEOWNERS_FOUND_PATH}"
         return 0
@@ -582,9 +616,7 @@ resolve_default_assignee() {
 
   DEFAULT_ASSIGNEE="${GH_LOGIN}"
   DEFAULT_ASSIGNEE_SOURCE="authenticated gh user"
-  if [[ -z "${DEFAULT_ASSIGNEE}" ]]; then
-    die "Could not resolve a non-empty assignee from CODEOWNERS or authenticated gh user."
-  fi
+  validate_assignee_login "${DEFAULT_ASSIGNEE}" "default assignee"
 }
 
 default_branch() {
@@ -2078,6 +2110,7 @@ assign_self_impl() {
   validate_pos_int "${num}" "issue or PR number"
   resolve_repo
   resolve_login
+  validate_assignee_login "${GH_LOGIN}" "authenticated gh user"
   local assigned=""
   assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
     -f "assignees[]=${GH_LOGIN}" \
@@ -2097,8 +2130,10 @@ assign_default_impl() {
   validate_pos_int "${num}" "issue or PR number"
   resolve_repo
   resolve_default_assignee
+  validate_assignee_login "${DEFAULT_ASSIGNEE}" "default assignee"
 
   local assigned=""
+  local fallback_err=""
   local chosen_assignee="${DEFAULT_ASSIGNEE}"
   local chosen_source="${DEFAULT_ASSIGNEE_SOURCE}"
   assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
@@ -2106,14 +2141,17 @@ assign_default_impl() {
     --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
 
   if [[ -z "${assigned}" ]]; then
-    resolve_login
-    if [[ "${DEFAULT_ASSIGNEE}" != "${GH_LOGIN}" ]]; then
-      warn "Assigning default CODEOWNER '@${DEFAULT_ASSIGNEE}' to #${num} left assignees empty; falling back to authenticated user '@${GH_LOGIN}'."
-      chosen_assignee="${GH_LOGIN}"
-      chosen_source="authenticated gh user fallback"
-      assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
-        -f "assignees[]=${GH_LOGIN}" \
-        --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+    if try_resolve_login; then
+      if [[ "${DEFAULT_ASSIGNEE}" != "${GH_LOGIN}" ]]; then
+        warn "Assigning default CODEOWNER '@${DEFAULT_ASSIGNEE}' to #${num} left assignees empty; falling back to authenticated user '@${GH_LOGIN}'."
+        chosen_assignee="${GH_LOGIN}"
+        chosen_source="authenticated gh user fallback"
+        assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
+          -f "assignees[]=${GH_LOGIN}" \
+          --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+      fi
+    else
+      fallback_err="${GH_LOGIN_ERROR}"
     fi
   fi
 
@@ -2122,7 +2160,13 @@ assign_default_impl() {
       --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
   fi
   if [[ -z "${assigned}" ]]; then
-    die "Failed to ensure non-empty assignee on #${num} (tried '@${DEFAULT_ASSIGNEE}' and '@${GH_LOGIN}')."
+    if [[ -n "${fallback_err}" ]]; then
+      die "Failed to ensure non-empty assignee on #${num}: assigning '@${DEFAULT_ASSIGNEE}' (${DEFAULT_ASSIGNEE_SOURCE}) left assignees empty, and fallback 'gh api user' lookup failed (${fallback_err}). Authenticate a user account via 'gh auth login', or configure an assignable individual default owner in CODEOWNERS."
+    fi
+    if [[ -n "${GH_LOGIN}" && "${DEFAULT_ASSIGNEE}" != "${GH_LOGIN}" ]]; then
+      die "Failed to ensure non-empty assignee on #${num} (tried '@${DEFAULT_ASSIGNEE}' and '@${GH_LOGIN}')."
+    fi
+    die "Failed to ensure non-empty assignee on #${num} (tried '@${DEFAULT_ASSIGNEE}')."
   fi
   info "Assigned #${num} to @${chosen_assignee} (${chosen_source}; assignees: ${assigned})."
 }
@@ -3982,8 +4026,11 @@ cmd_preflight() {
 
   ensure_clean_and_authed
   resolve_repo
-  resolve_login
-  info "Authenticated GitHub user: @${GH_LOGIN} (repo: ${REPO_NWO})"
+  if try_resolve_login; then
+    info "Authenticated GitHub user: @${GH_LOGIN} (repo: ${REPO_NWO})"
+  else
+    warn "Authenticated GitHub user unavailable via 'gh api user' (non-user token such as GITHUB_TOKEN?); relying on CODEOWNERS default assignee resolution (repo: ${REPO_NWO})."
+  fi
 
   local def_br=""
   def_br="$(default_branch)"
