@@ -1,4 +1,7 @@
-# GitHub Epic (`github-epic`)
+# GitHub Epic
+## *Human-readable PRs* - (`github-epic`)
+
+![GitHub Epic](.github/banner.png)
 
 Deterministic, revertable Git and GitHub CLI (`gh`) state machine for decomposing engineering objectives into a flat GitHub Super-Issue hierarchy with super-issue `blocked-by` dependencies, inferred native Issue Types, mandatory assignees, GitHub Development branch/PR links, native status lifecycle transitions, strict `P0..Pn` + FIFO pull request execution, and CI governance gates.
 
