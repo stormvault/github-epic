@@ -4631,6 +4631,17 @@ cmd_complete_sub() {
   # Ensure Development link exists BEFORE merging PR.
   link_dev_impl "${sub_num}" "${pr_num}"
 
+  local epic_branch="" cur_branch="" leaf_branch_re=""
+  epic_branch="$(resolve_epic_branch "${super_num}")"
+  cur_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  leaf_branch_re="^issue/${sub_num}-[a-z0-9]+(-[a-z0-9]+)*$"
+  if [[ "${cur_branch}" =~ ${leaf_branch_re} ]]; then
+    # Switch off the leaf branch before `gh pr merge --delete-branch` so git
+    # submodules/worktrees can delete the local branch cleanly without bouncing
+    # through the repository default branch.
+    sync_branch_from_origin "${epic_branch}"
+  fi
+
   gh pr merge "${pr_num}" "--${merge_method}" --delete-branch >&2
 
   # Verify Development link persists on closed/merged PR BEFORE marking Done.
@@ -4640,8 +4651,6 @@ cmd_complete_sub() {
     set_effort_impl "${sub_num}" "${effort}"
   fi
 
-  local epic_branch=""
-  epic_branch="$(resolve_epic_branch "${super_num}")"
   apply_issue_status "${sub_num}" "Done" "true" \
     "Merged (${merge_method}) into \`${epic_branch}\` via PR #${pr_num} (Super-Issue #${super_num})."
 
@@ -4652,6 +4661,11 @@ cmd_complete_sub() {
   fi
 
   sync_branch_from_origin "${epic_branch}"
+  if [[ "${cur_branch}" =~ ${leaf_branch_re} ]] \
+    && git show-ref --verify --quiet "refs/heads/${cur_branch}" \
+    && ! git show-ref --verify --quiet "refs/remotes/origin/${cur_branch}"; then
+    git branch -D "${cur_branch}" >&2 || true
+  fi
   info "Completed sub-issue #${sub_num} via PR #${pr_num} (${merge_method}-merged into '${epic_branch}')."
 }
 
@@ -4846,6 +4860,16 @@ cmd_complete_epic() {
   # Ensure Development link exists BEFORE merging PR.
   link_dev_impl "${super_num}" "${pr_num}"
 
+  local def_br="" cur_branch="" epic_branch_re=""
+  def_br="$(default_branch)"
+  cur_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  epic_branch_re="^epic/${super_num}-[a-z0-9]+(-[a-z0-9]+)*$"
+  if [[ "${cur_branch}" =~ ${epic_branch_re} ]]; then
+    # Switch to the default branch before `gh pr merge --delete-branch` so git
+    # submodules/worktrees can delete the local epic branch cleanly.
+    sync_branch_from_origin "${def_br}"
+  fi
+
   gh pr merge "${pr_num}" "--${merge_method}" --delete-branch >&2
 
   # Verify Development link persists on closed/merged PR BEFORE marking Done.
@@ -4855,8 +4879,6 @@ cmd_complete_epic() {
     set_effort_impl "${super_num}" "${effort}"
   fi
 
-  local def_br=""
-  def_br="$(default_branch)"
   apply_issue_status "${super_num}" "Done" "true" \
     "Merged (${merge_method}) into \`${def_br}\` via PR #${pr_num}."
 
@@ -4867,6 +4889,11 @@ cmd_complete_epic() {
   fi
 
   sync_branch_from_origin "${def_br}"
+  if [[ "${cur_branch}" =~ ${epic_branch_re} ]] \
+    && git show-ref --verify --quiet "refs/heads/${cur_branch}" \
+    && ! git show-ref --verify --quiet "refs/remotes/origin/${cur_branch}"; then
+    git branch -D "${cur_branch}" >&2 || true
+  fi
   info "Completed super-issue #${super_num} via PR #${pr_num} (${merge_method}-merged into '${def_br}')."
 }
 

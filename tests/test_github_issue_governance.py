@@ -1753,6 +1753,10 @@ class GovernanceTests(unittest.TestCase):
             c_env = gov.GitHubClient(token="t")
             self.assertEqual(c_env.graphql_url, "https://env.example.com/graphql")
 
+            c_empty_api = gov.GitHubClient(token="t", api_url="")
+            self.assertEqual(c_empty_api.api_url, "https://api.github.com")
+            self.assertEqual(c_empty_api.graphql_url, "https://env.example.com/graphql")
+
             c_pub = gov.GitHubClient(token="t", api_url="https://api.github.com")
             self.assertEqual(c_pub.graphql_url, "https://api.github.com/graphql")
 
