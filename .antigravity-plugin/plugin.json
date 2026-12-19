@@ -1,0 +1,20 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "github-epic",
+  "displayName": "GitHub Epic",
+  "version": "1.0.0",
+  "description": "Execute major features via a GitHub Super-Issue state machine with flat sub-issues, super-issue blocked-by dependencies, inferred native Issue Types, mandatory assignees, Development branch/PR links, and strict P0..Pn + FIFO PR merges.",
+  "logo": ".github/banner.svg",
+  "suggestedPrompts": [
+    "Plan and execute this feature as a GitHub Super-Issue epic",
+    "Check the next Priority-FIFO sub-issue in my current epic",
+    "Set up Super-Issue labels and governance preflight for this repo"
+  ],
+  "author": {
+    "name": "stormvault",
+    "url": "https://github.com/stormvault"
+  },
+  "repository": "https://github.com/stormvault/github-epic",
+  "license": "MIT",
+  "keywords": ["github", "epic", "issues", "pull-request", "pr", "workflow"]
+}
