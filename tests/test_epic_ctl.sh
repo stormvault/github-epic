@@ -89,9 +89,9 @@ caps_json() {
       "viewerCanSeeIssueFields": true,
       "issueTypes": {
         "nodes": [
-          {"id": "IT_TASK", "name": "Task", "isEnabled": true},
-          {"id": "IT_BUG", "name": "Bug", "isEnabled": true},
-          {"id": "IT_FEAT", "name": "Feature", "isEnabled": true}
+          {"id": "IT_TASK", "name": "Task", "description": "A specific piece of work", "isEnabled": true},
+          {"id": "IT_BUG", "name": "Bug", "description": "An unexpected problem or behavior", "isEnabled": true},
+          {"id": "IT_FEAT", "name": "Feature", "description": "A request, idea, or new functionality", "isEnabled": true}
         ]
       },
       "planningStatuses": {
@@ -137,6 +137,88 @@ caps_json() {
 }
 JSON
       ;;
+    custom_types)
+      cat <<'JSON'
+{
+  "data": {
+    "repository": {
+      "viewerCanSeeIssueFields": true,
+      "issueTypes": {
+        "nodes": [
+          {"id": "IT_TASK", "name": "Task", "description": "A specific piece of work", "isEnabled": true},
+          {"id": "IT_BUG", "name": "Bug", "description": "An unexpected problem or behavior", "isEnabled": true},
+          {"id": "IT_FEAT", "name": "Feature", "description": "A request, idea, or new functionality", "isEnabled": true},
+          {"id": "IT_SEC", "name": "Security", "description": "Security vulnerabilities, CVE patches, and hardening", "isEnabled": true},
+          {"id": "IT_DOCS", "name": "Documentation", "description": "Docs, README, guides, and API references", "isEnabled": true},
+          {"id": "IT_LEGACY", "name": "Legacy", "description": "Deprecated disabled legacy issue type", "isEnabled": false}
+        ]
+      },
+      "planningStatuses": {
+        "nodes": [
+          {"id": "PS_TODO", "name": "Todo", "category": {"key": "planned", "state": "OPEN", "stateReason": null}},
+          {"id": "PS_INPROG", "name": "In progress", "category": {"key": "started", "state": "OPEN", "stateReason": null}},
+          {"id": "PS_INREV", "name": "In review", "category": {"key": "started", "state": "OPEN", "stateReason": null}},
+          {"id": "PS_DONE", "name": "Done", "category": {"key": "completed", "state": "CLOSED", "stateReason": "COMPLETED"}}
+        ]
+      },
+      "issueFields": {"nodes": []}
+    }
+  }
+}
+JSON
+      ;;
+    custom_only)
+      cat <<'JSON'
+{
+  "data": {
+    "repository": {
+      "viewerCanSeeIssueFields": false,
+      "issueTypes": {
+        "nodes": [
+          {"id": "IT_STORY", "name": "Story", "description": "New user-facing capability or feature", "isEnabled": true},
+          {"id": "IT_DEFECT", "name": "Defect", "description": "Software bug, crash, or regression", "isEnabled": true},
+          {"id": "IT_CHORE", "name": "Chore", "description": "Maintenance, refactor, CI, or test task", "isEnabled": true}
+        ]
+      },
+      "planningStatuses": null,
+      "issueFields": {"nodes": []}
+    }
+  }
+}
+JSON
+      ;;
+    single_type)
+      cat <<'JSON'
+{
+  "data": {
+    "repository": {
+      "viewerCanSeeIssueFields": false,
+      "issueTypes": {
+        "nodes": [
+          {"id": "IT_WORKITEM", "name": "WorkItem", "description": "Generic tracked work", "isEnabled": true}
+        ]
+      },
+      "planningStatuses": null,
+      "issueFields": {"nodes": []}
+    }
+  }
+}
+JSON
+      ;;
+    gql_types_empty)
+      cat <<'JSON'
+{
+  "data": {
+    "repository": {
+      "viewerCanSeeIssueFields": false,
+      "issueTypes": {"nodes": []},
+      "planningStatuses": null,
+      "issueFields": {"nodes": []}
+    }
+  }
+}
+JSON
+      ;;
     null_planning_statuses)
       cat <<'JSON'
 {
@@ -145,9 +227,9 @@ JSON
       "viewerCanSeeIssueFields": true,
       "issueTypes": {
         "nodes": [
-          {"id": "IT_TASK", "name": "Task", "isEnabled": true},
-          {"id": "IT_BUG", "name": "Bug", "isEnabled": true},
-          {"id": "IT_FEAT", "name": "Feature", "isEnabled": true}
+          {"id": "IT_TASK", "name": "Task", "description": "A specific piece of work", "isEnabled": true},
+          {"id": "IT_BUG", "name": "Bug", "description": "An unexpected problem or behavior", "isEnabled": true},
+          {"id": "IT_FEAT", "name": "Feature", "description": "A request, idea, or new functionality", "isEnabled": true}
         ]
       },
       "planningStatuses": null,
@@ -190,8 +272,8 @@ JSON
       "viewerCanSeeIssueFields": true,
       "issueTypes": {
         "nodes": [
-          {"id": "IT_TASK", "name": "Task", "isEnabled": true},
-          {"id": "IT_FEAT", "name": "Feature", "isEnabled": true}
+          {"id": "IT_TASK", "name": "Task", "description": "A specific piece of work", "isEnabled": true},
+          {"id": "IT_FEAT", "name": "Feature", "description": "A request, idea, or new functionality", "isEnabled": true}
         ]
       },
       "planningStatuses": {
@@ -267,6 +349,33 @@ JSON
   esac
 }
 
+rest_issue_types_pages_json() {
+  local mode="${MOCK_CAPABILITIES_MODE:-full}"
+  if [[ "${mode}" == "gql_types_empty" ]]; then
+    cat <<'JSON'
+[[
+  {"id": 1, "node_id": "IT_TASK", "name": "Task", "description": "A specific piece of work", "is_enabled": true},
+  {"id": 2, "node_id": "IT_BUG", "name": "Bug", "description": "An unexpected problem or behavior", "is_enabled": true},
+  {"id": 3, "node_id": "IT_FEAT", "name": "Feature", "description": "A request, idea, or new functionality", "is_enabled": true},
+  {"id": 4, "node_id": "IT_SEC", "name": "Security", "description": "Security vulnerabilities, CVE patches, and hardening", "is_enabled": true},
+  {"id": 5, "node_id": "IT_DIS", "name": "DisabledRest", "description": "Disabled", "is_enabled": false}
+]]
+JSON
+    return 0
+  fi
+  caps_json | "${MOCK_REAL_JQ}" -c '[ [ .data.repository.issueTypes.nodes[] | {id: .id, node_id: .id, name: .name, description: (.description // ""), is_enabled: .isEnabled} ] ]'
+}
+
+is_enabled_type_name() {
+  local candidate="$1"
+  rest_issue_types_pages_json | "${MOCK_REAL_JQ}" -e --arg n "${candidate}" '.[0] | any(.is_enabled == true and .name == $n)' >/dev/null 2>&1
+}
+
+type_name_for_id() {
+  local tid="$1"
+  rest_issue_types_pages_json | "${MOCK_REAL_JQ}" -r --arg id "${tid}" '.[0][] | select(.is_enabled == true and (.node_id == $id or (.id | tostring) == $id)) | .name' | head -n 1
+}
+
 sub="${1:-}"
 shift || true
 
@@ -337,6 +446,41 @@ case "${sub}" in
     case "${action}" in
       create)
         num="$(next_counter issue 10)"
+        created_assignee=""
+        created_type=""
+        created_title=""
+        created_body=""
+        while (( $# > 0 )); do
+          case "$1" in
+            --assignee|-a) created_assignee="$2"; shift 2 ;;
+            --type) created_type="$2"; shift 2 ;;
+            --title|-t) created_title="$2"; shift 2 ;;
+            --body|-b) created_body="$2"; shift 2 ;;
+            --label|-l) shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        if [[ -n "${created_type}" ]]; then
+          if ! is_enabled_type_name "${created_type}"; then
+            echo "HTTP 422: issue type '${created_type}' is not enabled" >&2
+            exit 1
+          fi
+        fi
+        printf '%s' "${created_title}" > "${MOCK_STATE_DIR}/title_${num}"
+        printf '%s' "${created_body}" > "${MOCK_STATE_DIR}/body_${num}"
+        if [[ "${MOCK_CREATE_DROP_TYPE:-0}" != "1" && -n "${created_type}" ]]; then
+          printf '%s' "${created_type}" > "${MOCK_STATE_DIR}/type_${num}"
+        else
+          : > "${MOCK_STATE_DIR}/type_${num}"
+        fi
+        if [[ "${MOCK_CREATE_DROP_ASSIGNEE:-0}" != "1" && -n "${created_assignee}" ]]; then
+          if [[ "${created_assignee}" == "@me" ]]; then
+            created_assignee="tester"
+          fi
+          printf '%s\n' "${created_assignee}" > "${MOCK_STATE_DIR}/assignees_${num}"
+        else
+          : > "${MOCK_STATE_DIR}/assignees_${num}"
+        fi
         printf 'https://github.com/acme/demo/issues/%s\n' "${num}"
         ;;
       view)
@@ -357,7 +501,58 @@ case "${sub}" in
         fi
         emit_json "${json}" "${jq_filter}"
         ;;
-      edit|close)
+      edit)
+        (( $# >= 1 )) || { echo "mock gh issue edit missing issue number" >&2; exit 1; }
+        issue_num="$1"
+        shift
+        edit_type=""
+        saw_edit_flag="false"
+        while (( $# > 0 )); do
+          case "$1" in
+            --type)
+              (( $# >= 2 )) || { echo "mock gh issue edit --type missing value" >&2; exit 1; }
+              edit_type="$2"
+              saw_edit_flag="true"
+              shift 2
+              ;;
+            --add-blocked-by|--add-blocking)
+              echo "ERROR: mock gh issue edit rejects $1; epic-ctl.sh must use REST POST .../dependencies/blocked_by!" >&2
+              exit 97
+              ;;
+            *)
+              echo "ERROR: unsupported mock gh issue edit flag: $1" >&2
+              exit 1
+              ;;
+          esac
+        done
+        if [[ "${saw_edit_flag}" != "true" ]]; then
+          echo "ERROR: mock gh issue edit called with no flags" >&2
+          exit 1
+        fi
+        if [[ -n "${edit_type}" ]]; then
+          if [[ "${MOCK_ISSUE_EDIT_TYPE_FAIL:-0}" == "1" ]]; then
+            echo "mock gh issue edit --type failure" >&2
+            exit 1
+          fi
+          if ! is_enabled_type_name "${edit_type}"; then
+            echo "HTTP 422: issue type '${edit_type}' is not enabled" >&2
+            exit 1
+          fi
+          if [[ "${MOCK_ISSUE_EDIT_TYPE_DROP:-0}" != "1" ]]; then
+            printf '%s' "${edit_type}" > "${MOCK_STATE_DIR}/type_${issue_num}"
+          fi
+        fi
+        exit 0
+        ;;
+      close)
+        (( $# >= 1 )) || { echo "mock gh issue close missing issue number" >&2; exit 1; }
+        shift
+        while (( $# > 0 )); do
+          case "$1" in
+            --reason|-r|--comment|-c) shift 2 ;;
+            *) echo "ERROR: unsupported mock gh issue close flag: $1" >&2; exit 1 ;;
+          esac
+        done
         exit 0
         ;;
       comment)
@@ -389,8 +584,9 @@ case "${sub}" in
           echo "mock gh issue develop failure" >&2
           exit 1
         fi
-        # Simulate gh issue develop --base <base> --name <branch> --checkout
-        shift # issue number
+        # Simulate gh issue develop <num> --base <base> --name <branch> [--checkout]
+        iss_num="$1"
+        shift
         base_br=""
         br_name=""
         do_checkout="false"
@@ -402,8 +598,25 @@ case "${sub}" in
             *) shift ;;
           esac
         done
-        if [[ "${do_checkout}" == "true" && -n "${br_name}" && -n "${base_br}" ]]; then
-          git checkout -b "${br_name}" "${base_br}" >/dev/null 2>&1
+        if [[ -z "${br_name}" || -z "${base_br}" ]]; then
+          echo "mock gh issue develop missing --base or --name" >&2
+          exit 1
+        fi
+        # Real GitHub rejects creating a linked branch if remote branch already exists.
+        if git ls-remote --exit-code --heads origin "${br_name}" >/dev/null 2>&1; then
+          echo "mock gh issue develop: remote branch '${br_name}' already exists" >&2
+          exit 1
+        fi
+        base_oid="$(git rev-parse "refs/remotes/origin/${base_br}" 2>/dev/null || git rev-parse "${base_br}")"
+        git push origin "${base_oid}:refs/heads/${br_name}" >/dev/null 2>&1
+        git fetch origin "+refs/heads/${br_name}:refs/remotes/origin/${br_name}" >/dev/null 2>&1 || true
+        printf '%s\n' "${br_name}" >> "${MOCK_STATE_DIR}/linked_branches_${iss_num}"
+        if [[ "${do_checkout}" == "true" ]]; then
+          if git show-ref --verify --quiet "refs/heads/${br_name}"; then
+            git checkout "${br_name}" >/dev/null 2>&1
+          else
+            git checkout -b "${br_name}" "origin/${br_name}" >/dev/null 2>&1
+          fi
         fi
         ;;
       *)
@@ -419,6 +632,26 @@ case "${sub}" in
     case "${action}" in
       create)
         num="$(next_counter pr 101)"
+        created_assignee=""
+        pr_head=""
+        while (( $# > 0 )); do
+          case "$1" in
+            --assignee|-a) created_assignee="$2"; shift 2 ;;
+            --head|-H) pr_head="$2"; shift 2 ;;
+            *) shift ;;
+          esac
+        done
+        if [[ -n "${pr_head}" ]]; then
+          printf '%s' "${pr_head}" > "${MOCK_STATE_DIR}/pr_head_${num}"
+        fi
+        if [[ "${MOCK_CREATE_DROP_ASSIGNEE:-0}" != "1" && -n "${created_assignee}" ]]; then
+          if [[ "${created_assignee}" == "@me" ]]; then
+            created_assignee="tester"
+          fi
+          printf '%s\n' "${created_assignee}" > "${MOCK_STATE_DIR}/assignees_${num}"
+        else
+          : > "${MOCK_STATE_DIR}/assignees_${num}"
+        fi
         printf 'https://github.com/acme/demo/pull/%s\n' "${num}"
         ;;
       checks)
@@ -490,6 +723,8 @@ case "${sub}" in
     endpoint=""
     query=""
     declare -A fields=()
+    declare -A typed_fields=()
+    declare -a pr_id_list=()
 
     while (( $# > 0 )); do
       case "$1" in
@@ -499,10 +734,17 @@ case "${sub}" in
         --paginate) paginate="true"; shift ;;
         --slurp) slurp="true"; shift ;;
         -f|-F)
+          flag_kind="$1"
           kv="$2"
           k="${kv%%=*}"
           v="${kv#*=}"
           fields["${k}"]="${v}"
+          if [[ "${flag_kind}" == "-F" ]]; then
+            typed_fields["${k}"]="${v}"
+          fi
+          if [[ "${k}" == "pullRequestIds[]" ]]; then
+            pr_id_list+=("${v}")
+          fi
           if [[ "${k}" == "query" ]]; then
             query="${v}"
           fi
@@ -544,6 +786,10 @@ case "${sub}" in
     }
 
     if [[ "${endpoint}" == "user" ]]; then
+      if [[ "${MOCK_API_USER_403:-0}" == "1" ]]; then
+        echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+        exit 1
+      fi
       if [[ "${include_headers}" == "true" && -n "${MOCK_OAUTH_SCOPES:-}" ]]; then
         printf 'HTTP/2.0 200 OK\r\nX-Oauth-Scopes: %s\r\n\r\n{"login":"tester"}\n' "${MOCK_OAUTH_SCOPES}"
       else
@@ -554,7 +800,36 @@ case "${sub}" in
 
     if [[ "${endpoint}" == "graphql" ]]; then
       if [[ "${query}" == *"planningStatuses("* ]]; then
+        if [[ "${query}" == *"issueTypes("* ]]; then
+          if [[ "${query}" != *"issueTypes(first: 100)"* || "${query}" != *"description"* ]]; then
+            echo "ERROR: GraphQL issueTypes capability query must request first: 100 and description" >&2
+            exit 1
+          fi
+        fi
         emit_json "$(caps_json)" "${jq_filter}"
+      elif [[ "${query}" == *"issueTypes("* ]]; then
+        if [[ "${query}" != *"issueTypes(first: 100)"* || "${query}" != *"description"* ]]; then
+          echo "ERROR: GraphQL issueTypes probe must request first: 100 and description" >&2
+          exit 1
+        fi
+        emit_json "$(caps_json)" "${jq_filter}"
+      elif [[ "${query}" == *"updateIssueIssueType("* ]]; then
+        if [[ "${MOCK_GQL_UPDATE_TYPE_FAIL:-0}" == "1" ]]; then
+          echo "mock GraphQL updateIssueIssueType failure" >&2
+          exit 1
+        fi
+        iss_id="${fields[issueId]:-}"
+        tid="${fields[issueTypeId]:-}"
+        iss_num="${iss_id#ISSUE_NODE_}"
+        resolved_tname="$(type_name_for_id "${tid}")"
+        if [[ -z "${resolved_tname}" ]]; then
+          echo "HTTP 422: unknown or disabled issueTypeId '${tid}'" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_GQL_UPDATE_TYPE_DROP:-0}" != "1" ]]; then
+          printf '%s' "${resolved_tname}" > "${MOCK_STATE_DIR}/type_${iss_num}"
+        fi
+        emit_json '{"data":{"updateIssueIssueType":{"issue":{"id":"'"${iss_id}"'","number":'"${iss_num}"',"issueType":{"id":"'"${tid}"'","name":"'"${resolved_tname}"'"}}}}}' "${jq_filter}"
       elif [[ "${query}" == *"owner { id __typename login }"* ]]; then
         if [[ "${query}" != *"... on IssueFieldSingleSelect"* || "${query}" != *"... on IssueFieldMultiSelect"* || "${query}" != *"... on IssueFieldDate"* || "${query}" != *"... on IssueFieldText"* || "${query}" != *"... on IssueFieldNumber"* ]]; then
           echo "gh: Selections can't be made directly on unions (see selections on IssueFields)" >&2
@@ -624,7 +899,67 @@ case "${sub}" in
           st="$(cat "${MOCK_STATE_DIR}/status_${iss_num}")"
         fi
         emit_json '{"data":{"repository":{"issue":{"status":{"name":"'"${st}"'"}}}}}' "${jq_filter}"
+      elif [[ "${query}" == *"ref(qualifiedName:"* ]]; then
+        ref_q="${fields[refName]:-refs/heads/main}"
+        br_short="${ref_q#refs/heads/}"
+        oid="$(git rev-parse "refs/remotes/origin/${br_short}" 2>/dev/null || git rev-parse "${br_short}" 2>/dev/null || true)"
+        if [[ -n "${oid}" ]]; then
+          emit_json '{"data":{"repository":{"id":"REPO_NODE_1","ref":{"target":{"oid":"'"${oid}"'"}}}}}' "${jq_filter}"
+        else
+          emit_json '{"data":{"repository":{"id":"REPO_NODE_1","ref":null}}}' "${jq_filter}"
+        fi
+      elif [[ "${query}" == *"createLinkedBranch("* ]]; then
+        if [[ "${MOCK_CREATE_LINKED_BRANCH_FAIL:-0}" == "1" ]]; then
+          echo "mock GraphQL createLinkedBranch failure" >&2
+          exit 1
+        fi
+        iss_id="${fields[issueId]}"
+        iss_num="${iss_id#ISSUE_NODE_}"
+        br_name="${fields[name]}"
+        oid="${fields[oid]}"
+        if git ls-remote --exit-code --heads origin "${br_name}" >/dev/null 2>&1; then
+          echo "mock GraphQL createLinkedBranch: branch '${br_name}' already exists" >&2
+          exit 1
+        fi
+        git push origin "${oid}:refs/heads/${br_name}" >/dev/null 2>&1
+        git fetch origin "+refs/heads/${br_name}:refs/remotes/origin/${br_name}" >/dev/null 2>&1 || true
+        printf '%s\n' "${br_name}" >> "${MOCK_STATE_DIR}/linked_branches_${iss_num}"
+        emit_json '{"data":{"createLinkedBranch":{"linkedBranch":{"id":"LB_1","ref":{"name":"'"${br_name}"'"}}}}}' "${jq_filter}"
+      elif [[ "${query}" == *"linkedBranches("* ]]; then
+        if [[ "${query}" != *"linkedBranches(first: 100)"* || "${query}" != *"closedByPullRequestsReferences(first: 100, includeClosedPrs: true)"* || "${query}" != *"headRefName"* || "${query}" != *"state"* ]]; then
+          echo "ERROR: linkedBranches query must use first: 100, includeClosedPrs: true, headRefName, and state" >&2
+          exit 1
+        fi
+        iss_num="${fields[num]:-11}"
+        lb_nodes=""
+        if [[ -f "${MOCK_STATE_DIR}/linked_branches_${iss_num}" ]]; then
+          while IFS= read -r lb_br; do
+            [[ -n "${lb_br}" ]] || continue
+            [[ -n "${lb_nodes}" ]] && lb_nodes+=","
+            lb_nodes+='{"id":"LB_'"${iss_num}"'","ref":{"name":"'"${lb_br}"'"}}'
+          done < "${MOCK_STATE_DIR}/linked_branches_${iss_num}"
+        fi
+        pr_list=""
+        if [[ -f "${MOCK_STATE_DIR}/dev_links_${iss_num}" ]]; then
+          pr_list="$(cat "${MOCK_STATE_DIR}/dev_links_${iss_num}")"
+        fi
+        pr_nodes=""
+        IFS=',' read -r -a pnums <<< "${pr_list}"
+        for pn in "${pnums[@]+"${pnums[@]}"}"; do
+          [[ -n "${pn}" ]] || continue
+          h_ref=""
+          if [[ -f "${MOCK_STATE_DIR}/pr_head_${pn}" ]]; then
+            h_ref="$(cat "${MOCK_STATE_DIR}/pr_head_${pn}")"
+          fi
+          [[ -n "${pr_nodes}" ]] && pr_nodes+=","
+          pr_nodes+='{"id":"PR_NODE_'"${pn}"'","number":'"${pn}"',"state":"OPEN","headRefName":"'"${h_ref}"'"}'
+        done
+        emit_json '{"data":{"repository":{"issue":{"linkedBranches":{"nodes":['"${lb_nodes}"']},"closedByPullRequestsReferences":{"nodes":['"${pr_nodes}"']}}}}}' "${jq_filter}"
       elif [[ "${query}" == *"closedByPullRequestsReferences("* && "${query}" != *"addCloseIssueReferences"* ]]; then
+        if [[ "${query}" != *"closedByPullRequestsReferences(first: 100, includeClosedPrs: true)"* || "${query}" != *"headRefName"* || "${query}" != *"state"* ]]; then
+          echo "ERROR: closedByPullRequestsReferences query must use first: 100, includeClosedPrs: true, headRefName, and state" >&2
+          exit 1
+        fi
         iss_num="${fields[num]:-11}"
         pr_list=""
         if [[ -f "${MOCK_STATE_DIR}/dev_links_${iss_num}" ]]; then
@@ -634,31 +969,67 @@ case "${sub}" in
         IFS=',' read -r -a pnums <<< "${pr_list}"
         for pn in "${pnums[@]+"${pnums[@]}"}"; do
           [[ -n "${pn}" ]] || continue
+          h_ref=""
+          if [[ -f "${MOCK_STATE_DIR}/pr_head_${pn}" ]]; then
+            h_ref="$(cat "${MOCK_STATE_DIR}/pr_head_${pn}")"
+          fi
           [[ -n "${nodes}" ]] && nodes+=","
-          nodes+='{"id":"PR_NODE_'"${pn}"'","number":'"${pn}"',"state":"MERGED"}'
+          nodes+='{"id":"PR_NODE_'"${pn}"'","number":'"${pn}"',"state":"MERGED","headRefName":"'"${h_ref}"'"}'
         done
         emit_json '{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"nodes":['"${nodes}"']}}}}}' "${jq_filter}"
       elif [[ "${query}" == *"issue(number:"* ]]; then
         iss_num="${fields[num]:-10}"
         emit_json '{"data":{"repository":{"issue":{"id":"ISSUE_NODE_'"${iss_num}"'"}}}}' "${jq_filter}"
       elif [[ "${query}" == *"addCloseIssueReferences"* ]]; then
+        if [[ "${query}" != *"pullRequestIds: [ID!]!"* || "${query}" != *"closedByPullRequestsReferences(first: 100, includeClosedPrs: true)"* || "${query}" != *"headRefName"* || "${query}" != *"state"* ]]; then
+          echo "ERROR: addCloseIssueReferences must pass pullRequestIds: [ID!]! and select closedByPullRequestsReferences(first: 100, includeClosedPrs: true) with headRefName and state" >&2
+          exit 1
+        fi
         iss_id="${fields[issueId]}"
-        pr_id="${fields[prId]}"
         iss_num="${iss_id#ISSUE_NODE_}"
-        pr_num="${pr_id#PR_NODE_}"
+        if (( ${#pr_id_list[@]} == 0 )); then
+          echo "ERROR: addCloseIssueReferences called without pullRequestIds[]" >&2
+          exit 1
+        fi
+        if (( ${#pr_id_list[@]} > 10 )); then
+          echo "HTTP 422: addCloseIssueReferences exceeds 10 PR limit" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_DEV_LINK_BATCH_FAIL_ONCE:-0}" == "1" ]] && (( ${#pr_id_list[@]} > 1 )) && [[ ! -f "${MOCK_STATE_DIR}/dev_batch_failed_once" ]]; then
+          printf '1' > "${MOCK_STATE_DIR}/dev_batch_failed_once"
+          echo "mock GraphQL addCloseIssueReferences batch duplicate failure" >&2
+          exit 1
+        fi
         cur=""
         if [[ -f "${MOCK_STATE_DIR}/dev_links_${iss_num}" ]]; then
           cur="$(cat "${MOCK_STATE_DIR}/dev_links_${iss_num}")"
         fi
-        if [[ ",${cur}," != *",${pr_num},"* ]]; then
-          if [[ -n "${cur}" ]]; then
-            cur="${cur},${pr_num}"
-          else
-            cur="${pr_num}"
+        for pr_id in "${pr_id_list[@]}"; do
+          pr_num="${pr_id#PR_NODE_}"
+          if [[ "${MOCK_DEV_LINK_DROP_PR:-}" == "${pr_num}" ]]; then
+            continue
           fi
-          printf '%s' "${cur}" > "${MOCK_STATE_DIR}/dev_links_${iss_num}"
-        fi
-        emit_json '{"data":{"addCloseIssueReferences":{"issue":{"id":"'"${iss_id}"'","number":'"${iss_num}"',"closedByPullRequestsReferences":{"nodes":[{"id":"'"${pr_id}"'","number":'"${pr_num}"',"state":"OPEN"}]}}}}}' "${jq_filter}"
+          if [[ ",${cur}," != *",${pr_num},"* ]]; then
+            if [[ -n "${cur}" ]]; then
+              cur="${cur},${pr_num}"
+            else
+              cur="${pr_num}"
+            fi
+          fi
+        done
+        printf '%s' "${cur}" > "${MOCK_STATE_DIR}/dev_links_${iss_num}"
+        nodes=""
+        IFS=',' read -r -a pnums <<< "${cur}"
+        for pn in "${pnums[@]+"${pnums[@]}"}"; do
+          [[ -n "${pn}" ]] || continue
+          h_ref=""
+          if [[ -f "${MOCK_STATE_DIR}/pr_head_${pn}" ]]; then
+            h_ref="$(cat "${MOCK_STATE_DIR}/pr_head_${pn}")"
+          fi
+          [[ -n "${nodes}" ]] && nodes+=","
+          nodes+='{"id":"PR_NODE_'"${pn}"'","number":'"${pn}"',"state":"OPEN","headRefName":"'"${h_ref}"'"}'
+        done
+        emit_json '{"data":{"addCloseIssueReferences":{"issue":{"id":"'"${iss_id}"'","number":'"${iss_num}"',"closedByPullRequestsReferences":{"nodes":['"${nodes}"']}}}}}' "${jq_filter}"
       elif [[ "${query}" == *"setIssueStatus"* ]]; then
         iss_id="${fields[issueId]}"
         st_id="${fields[statusId]}"
@@ -679,6 +1050,15 @@ case "${sub}" in
     fi
 
     # REST endpoints
+    if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issue-types(\?.*)?$ ]]; then
+      if [[ "${MOCK_REST_ISSUE_TYPES_FAIL:-0}" == "1" ]]; then
+        echo "HTTP 404: issue-types unavailable" >&2
+        exit 1
+      fi
+      emit_paginated_pages "$(rest_issue_types_pages_json)"
+      exit 0
+    fi
+
     if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)/parent$ ]]; then
       iss_num="${BASH_REMATCH[1]}"
       if [[ -f "${MOCK_STATE_DIR}/parent_${iss_num}" ]]; then
@@ -692,6 +1072,11 @@ case "${sub}" in
     if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)/sub_issues(\?.*)?$ ]]; then
       super_num="${BASH_REMATCH[1]}"
       if [[ "${method}" == "POST" ]]; then
+        sub_id_val="${typed_fields[sub_issue_id]:-}"
+        if [[ ! "${sub_id_val}" =~ ^[1-9][0-9]*$ ]]; then
+          echo "HTTP 422: POST sub_issues requires typed integer -F sub_issue_id=<int>" >&2
+          exit 1
+        fi
         emit_json '{"ok":true}' "${jq_filter}"
         exit 0
       fi
@@ -706,6 +1091,83 @@ case "${sub}" in
 
     if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)/dependencies/blocked_by(\?.*)?$ ]]; then
       iss_num="${BASH_REMATCH[1]}"
+      if [[ "${method}" == "POST" ]]; then
+        blocker_id="${typed_fields[issue_id]:-}"
+        if [[ ! "${blocker_id}" =~ ^[1-9][0-9]*$ ]]; then
+          echo "HTTP 422: POST dependencies/blocked_by requires typed integer -F issue_id=<int> (not string -f)" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_BLOCKED_BY_POST_500:-0}" == "1" ]]; then
+          echo "gh: Internal Server Error (HTTP 500)" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_BLOCKED_BY_RATE_LIMIT:-0}" == "1" ]]; then
+          echo "gh: API rate limit exceeded (HTTP 403)" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_BLOCKED_BY_FAIL_422:-0}" == "1" ]]; then
+          echo "HTTP 422: Validation Failed: cannot add blocked_by dependency" >&2
+          exit 1
+        fi
+        # Resolve blocker number and state from sub_issues fixtures, issue fixtures, or default id-10000.
+        blocker_num=""
+        blocker_state="open"
+        if [[ -f "${MOCK_STATE_DIR}/sub_issues_${iss_num}.json" ]]; then
+          sub_match="$("${MOCK_REAL_JQ}" -r --argjson bid "${blocker_id}" '[.[][] | select((.id // -1) == $bid)] | .[0] | if . == null then "" else "\(.number)\t\(.state // "open")" end' "${MOCK_STATE_DIR}/sub_issues_${iss_num}.json" 2>/dev/null || true)"
+          if [[ -n "${sub_match}" ]]; then
+            blocker_num="${sub_match%%$'\t'*}"
+            blocker_state="${sub_match#*$'\t'}"
+          fi
+        fi
+        if [[ -z "${blocker_num}" ]]; then
+          for ij in "${MOCK_STATE_DIR}"/issue_*.json; do
+            [[ -f "${ij}" ]] || continue
+            imatch="$("${MOCK_REAL_JQ}" -r --argjson bid "${blocker_id}" 'select((.id // -1) == $bid) | "\(.number)\t\(.state // "open")"' "${ij}" 2>/dev/null || true)"
+            if [[ -n "${imatch}" ]]; then
+              blocker_num="${imatch%%$'\t'*}"
+              blocker_state="${imatch#*$'\t'}"
+              break
+            fi
+          done
+        fi
+        if [[ -z "${blocker_num}" ]]; then
+          if (( blocker_id > 10000 )); then
+            blocker_num=$(( blocker_id - 10000 ))
+          else
+            blocker_num="${blocker_id}"
+          fi
+        fi
+        if [[ -f "${MOCK_STATE_DIR}/blocked_by_${iss_num}.json" ]]; then
+          cur_pages="$(cat "${MOCK_STATE_DIR}/blocked_by_${iss_num}.json")"
+        else
+          cur_pages='[[]]'
+        fi
+        cur_flat="$(printf '%s' "${cur_pages}" | "${MOCK_REAL_JQ}" -c '[.[][]]')"
+        already="$(printf '%s' "${cur_flat}" | "${MOCK_REAL_JQ}" -r --argjson bn "${blocker_num}" 'any(.number == $bn)')"
+        cur_len="$(printf '%s' "${cur_flat}" | "${MOCK_REAL_JQ}" -r 'length')"
+        if [[ "${already}" == "true" ]]; then
+          echo "HTTP 422: Validation Failed: Blocking issue already exists" >&2
+          exit 1
+        fi
+        if (( cur_len >= 50 )); then
+          echo "HTTP 422: Validation Failed: blocked_by limit of 50 exceeded" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_BLOCKED_BY_DROP:-0}" != "1" ]]; then
+          new_pages="$(printf '%s' "${cur_flat}" | "${MOCK_REAL_JQ}" -c --argjson bid "${blocker_id}" --argjson bn "${blocker_num}" --arg st "${blocker_state}" '[ . + [{"id": $bid, "number": $bn, "state": $st, "repository_url": "https://api.github.com/repos/acme/demo"}] ]')"
+          printf '%s\n' "${new_pages}" > "${MOCK_STATE_DIR}/blocked_by_${iss_num}.json"
+        fi
+        if [[ "${MOCK_BLOCKED_BY_RACE_422:-0}" == "1" ]]; then
+          echo "HTTP 422: Validation Failed: Blocking issue #${blocker_num} (id=${blocker_id}) already exists" >&2
+          exit 1
+        fi
+        emit_json '{"id":'"${blocker_id}"',"number":'"${blocker_num}"',"state":"'"${blocker_state}"'"}' "${jq_filter}"
+        exit 0
+      fi
+      if [[ "${MOCK_BLOCKED_BY_GET_FAIL:-0}" == "1" ]]; then
+        echo "gh: Internal Server Error reading dependencies/blocked_by (HTTP 500)" >&2
+        exit 1
+      fi
       if [[ -f "${MOCK_STATE_DIR}/blocked_by_${iss_num}.json" ]]; then
         json="$(cat "${MOCK_STATE_DIR}/blocked_by_${iss_num}.json")"
       else
@@ -733,17 +1195,118 @@ case "${sub}" in
       exit 0
     fi
 
+    if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/assignees/([^/]+)$ ]]; then
+      check_user="${BASH_REMATCH[1]}"
+      if [[ ",${MOCK_UNASSIGNABLE_USERS:-}," == *",${check_user},"* ]]; then
+        echo "HTTP 404: user '${check_user}' is not assignable" >&2
+        exit 1
+      fi
+      exit 0
+    fi
+
     if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)/assignees$ ]]; then
-      emit_json '{"ok":true}' "${jq_filter}"
+      iss_num="${BASH_REMATCH[1]}"
+      req_user="${fields["assignees[]"]:-}"
+      if [[ -n "${req_user}" && ",${MOCK_ASSIGN_DROP_USERS:-}," != *",${req_user},"* ]]; then
+        printf '%s\n' "${req_user}" >> "${MOCK_STATE_DIR}/assignees_${iss_num}"
+      fi
+      a_nodes=""
+      if [[ -f "${MOCK_STATE_DIR}/assignees_${iss_num}" ]]; then
+        while IFS= read -r a_login; do
+          [[ -n "${a_login}" ]] || continue
+          [[ -n "${a_nodes}" ]] && a_nodes+=","
+          a_nodes+='{"login":"'"${a_login}"'"}'
+        done < "${MOCK_STATE_DIR}/assignees_${iss_num}"
+      fi
+      emit_json '{"assignees":['"${a_nodes}"']}' "${jq_filter}"
       exit 0
     fi
 
     if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)$ ]]; then
       iss_num="${BASH_REMATCH[1]}"
+      if [[ "${method}" == "PATCH" ]]; then
+        patch_type="${fields[type]:-}"
+        if [[ -z "${patch_type}" ]]; then
+          echo "ERROR: mock PATCH issues/${iss_num} missing type field" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_PATCH_TYPE_FAIL:-0}" == "1" ]]; then
+          echo "mock REST PATCH type failure" >&2
+          exit 1
+        fi
+        if ! is_enabled_type_name "${patch_type}"; then
+          echo "HTTP 422: issue type '${patch_type}' is not enabled" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_PATCH_TYPE_DROP:-0}" != "1" ]]; then
+          printf '%s' "${patch_type}" > "${MOCK_STATE_DIR}/type_${iss_num}"
+        fi
+        emit_json '{"id":'"$(( 10000 + iss_num ))"',"number":'"${iss_num}"',"type":{"name":"'"${patch_type}"'"}}' "${jq_filter}"
+        exit 0
+      fi
+      if [[ "${method}" == "GET" ]]; then
+        if [[ "${MOCK_GET_ISSUE_FAIL:-0}" == "1" ]]; then
+          echo "gh: Internal Server Error reading issue #${iss_num} (HTTP 500)" >&2
+          exit 1
+        fi
+        if [[ "${MOCK_GET_ISSUE_FAIL_ON_SECOND:-0}" == "1" ]]; then
+          gcount_file="${MOCK_STATE_DIR}/get_issue_count_${iss_num}"
+          gcount=0
+          [[ -f "${gcount_file}" ]] && gcount="$(cat "${gcount_file}")"
+          gcount=$(( gcount + 1 ))
+          printf '%s' "${gcount}" > "${gcount_file}"
+          if (( gcount >= 2 )); then
+            echo "gh: Service Unavailable reading issue #${iss_num} metadata (HTTP 503)" >&2
+            exit 1
+          fi
+        fi
+      fi
       if [[ -f "${MOCK_STATE_DIR}/issue_${iss_num}.json" ]]; then
         json="$(cat "${MOCK_STATE_DIR}/issue_${iss_num}.json")"
+        if [[ -f "${MOCK_STATE_DIR}/type_${iss_num}" ]]; then
+          tval="$(cat "${MOCK_STATE_DIR}/type_${iss_num}")"
+          json="$(printf '%s' "${json}" | "${MOCK_REAL_JQ}" -c --arg t "${tval}" '.type = (if $t == "" then null else {"name": $t} end)')"
+        fi
+        if [[ -f "${MOCK_STATE_DIR}/assignees_${iss_num}" ]]; then
+          a_json="$("${MOCK_REAL_JQ}" -R -s -c 'split("\n") | map(select(length > 0) | {login: .})' "${MOCK_STATE_DIR}/assignees_${iss_num}")"
+          json="$(printf '%s' "${json}" | "${MOCK_REAL_JQ}" -c --argjson a "${a_json}" '.assignees = $a')"
+        fi
       else
-        json='{"id":'"$(( 10000 + iss_num ))"',"number":'"${iss_num}"',"state":"open","created_at":"2026-12-13T00:00:00Z","labels":[]}'
+        a_nodes=""
+        if [[ -f "${MOCK_STATE_DIR}/assignees_${iss_num}" ]]; then
+          while IFS= read -r a_login; do
+            [[ -n "${a_login}" ]] || continue
+            [[ -n "${a_nodes}" ]] && a_nodes+=","
+            a_nodes+='{"login":"'"${a_login}"'"}'
+          done < "${MOCK_STATE_DIR}/assignees_${iss_num}"
+        else
+          a_nodes='{"login":"tester"}'
+        fi
+        t_json='{"name":"Task"}'
+        if [[ -f "${MOCK_STATE_DIR}/type_${iss_num}" ]]; then
+          tval="$(cat "${MOCK_STATE_DIR}/type_${iss_num}")"
+          if [[ -n "${tval}" ]]; then
+            t_json="$("${MOCK_REAL_JQ}" -n -c --arg t "${tval}" '{name: $t}')"
+          else
+            t_json='null'
+          fi
+        fi
+        title_str=""
+        if [[ -f "${MOCK_STATE_DIR}/title_${iss_num}" ]]; then
+          title_str="$(cat "${MOCK_STATE_DIR}/title_${iss_num}")"
+        fi
+        body_str=""
+        if [[ -f "${MOCK_STATE_DIR}/body_${iss_num}" ]]; then
+          body_str="$(cat "${MOCK_STATE_DIR}/body_${iss_num}")"
+        fi
+        json="$("${MOCK_REAL_JQ}" -n -c \
+          --argjson id "$(( 10000 + iss_num ))" \
+          --argjson num "${iss_num}" \
+          --arg title "${title_str}" \
+          --arg body "${body_str}" \
+          --argjson assignees "[${a_nodes}]" \
+          --argjson type "${t_json}" \
+          '{id: $id, number: $num, state: "open", created_at: "2026-12-13T00:00:00Z", title: $title, body: $body, labels: [], assignees: $assignees, type: $type}')"
       fi
       emit_json "${json}" "${jq_filter}"
       exit 0
@@ -778,6 +1341,7 @@ git clone "${ORIGIN_GIT}" "${WORK_DIR}" >/dev/null 2>&1
   git commit -m "chore: initial commit" >/dev/null 2>&1
   git push -u origin main >/dev/null 2>&1
 )
+INIT_MAIN_SHA="$(git -C "${WORK_DIR}" rev-parse HEAD)"
 
 export PATH="${FAKE_BIN}:${PATH}"
 export MOCK_STATE_DIR="${STATE_DIR}"
@@ -793,6 +1357,29 @@ reset_state() {
   : > "${GH_LOG}"
   unset MOCK_CAPABILITIES_MODE || true
   unset MOCK_DEVELOP_FAIL || true
+  unset MOCK_CREATE_LINKED_BRANCH_FAIL || true
+  unset MOCK_UNASSIGNABLE_USERS || true
+  unset MOCK_ASSIGN_DROP_USERS || true
+  unset MOCK_CREATE_DROP_ASSIGNEE || true
+  unset MOCK_CREATE_DROP_TYPE || true
+  unset MOCK_ISSUE_EDIT_TYPE_FAIL || true
+  unset MOCK_ISSUE_EDIT_TYPE_DROP || true
+  unset MOCK_PATCH_TYPE_FAIL || true
+  unset MOCK_PATCH_TYPE_DROP || true
+  unset MOCK_GQL_UPDATE_TYPE_FAIL || true
+  unset MOCK_GQL_UPDATE_TYPE_DROP || true
+  unset MOCK_REST_ISSUE_TYPES_FAIL || true
+  unset MOCK_BLOCKED_BY_FAIL_422 || true
+  unset MOCK_BLOCKED_BY_RACE_422 || true
+  unset MOCK_BLOCKED_BY_DROP || true
+  unset MOCK_BLOCKED_BY_POST_500 || true
+  unset MOCK_BLOCKED_BY_RATE_LIMIT || true
+  unset MOCK_BLOCKED_BY_GET_FAIL || true
+  unset MOCK_API_USER_403 || true
+  unset MOCK_GET_ISSUE_FAIL || true
+  unset MOCK_GET_ISSUE_FAIL_ON_SECOND || true
+  unset MOCK_DEV_LINK_BATCH_FAIL_ONCE || true
+  unset MOCK_DEV_LINK_DROP_PR || true
   unset MOCK_OWNER_FIELDS_MODE || true
   unset MOCK_CREATE_FIELD_ERROR || true
   unset MOCK_PROJECTS_MODE || true
@@ -813,7 +1400,9 @@ reset_state() {
   (
     cd "${WORK_DIR}"
     git checkout -f main >/dev/null 2>&1
+    git reset --hard "${INIT_MAIN_SHA}" >/dev/null 2>&1
     git clean -fd >/dev/null 2>&1
+    git push --force origin main >/dev/null 2>&1
     while IFS= read -r br; do
       [[ -n "${br}" && "${br}" != "main" ]] || continue
       git branch -D "${br}" >/dev/null 2>&1 || true
@@ -1035,11 +1624,15 @@ run_ctl link 11 blocking 12 2>"${TMP_ROOT}/err"
 run_ctl link 13 blocked-by 11 2>"${TMP_ROOT}/err"
 run_ctl link 11 relates-to 12 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
-assert_contains "${log_txt}" "gh | issue | edit | 12 | --add-blocked-by | 11" "link blocked-by uses gh issue edit"
-assert_contains "${log_txt}" "gh | issue | edit | 11 | --add-blocking | 12" "link blocking uses gh issue edit"
-assert_contains "${log_txt}" "gh | issue | edit | 13 | --add-blocked-by | 11" "later P0 blocked-by earlier P0 succeeds"
+assert_contains "${log_txt}" "gh | api | -X | POST | repos/acme/demo/issues/12/dependencies/blocked_by | -F | issue_id=10011" "link blocked-by uses REST POST dependencies/blocked_by with typed -F issue_id"
+assert_contains "${log_txt}" "gh | api | -X | POST | repos/acme/demo/issues/13/dependencies/blocked_by | -F | issue_id=10011" "later P0 blocked-by earlier P0 uses REST POST dependencies/blocked_by"
+assert_not_contains "${log_txt}" "--add-blocked-by" "link never uses gh issue edit --add-blocked-by"
+assert_not_contains "${log_txt}" "--add-blocking" "link never uses gh issue edit --add-blocking"
 assert_contains "${log_txt}" "addRelatesTo" "link relates-to uses GraphQL addRelatesTo"
-pass "link rejects security-alert, enforces sibling FIFO inversion, and applies valid links"
+# Verify idempotency: link 11 blocking 12 saw #12 already blocked-by #11 so made only 1 POST to issues/12/dependencies/blocked_by
+post12_count="$(grep -c -F "gh | api | -X | POST | repos/acme/demo/issues/12/dependencies/blocked_by" "${GH_LOG}" || true)"
+assert_eq "1" "${post12_count}" "idempotent pre-check avoids duplicate POST on link 11 blocking 12"
+pass "link rejects security-alert, enforces sibling FIFO inversion, and applies valid REST/GraphQL links"
 
 # ------------------------------------------------------------------------------
 # 6. create-super validates slug, assigns @me, sets fields & status AFTER create
@@ -1056,7 +1649,8 @@ epic_num="$(run_ctl create-super "feat: default epic" "default-epic" "Plan text"
 assert_eq "10" "${epic_num}" "create-super prints only issue number to stdout"
 log_txt="$(cat "${GH_LOG}")"
 today_utc="$(date -u +%Y-%m-%d)"
-assert_contains "${log_txt}" "--assignee | @me" "create-super passes --assignee @me"
+assert_contains "${log_txt}" "--assignee | tester" "create-super passes resolved default assignee (authenticated user fallback)"
+assert_contains "${log_txt}" "gh | issue | develop | 10 | --base | main | --name | epic/10-default-epic | --checkout" "create-super links epic branch in Development via gh issue develop"
 assert_contains "${log_txt}" "--type | Feature" "create-super passes --type Feature"
 assert_contains "${log_txt}" "fieldName=Priority" "create-super sets Priority field"
 assert_contains "${log_txt}" "value=High" "create-super defaults Priority to High"
@@ -1116,51 +1710,55 @@ rc=0
 run_ctl add-sub 51 P0 "feat: fail nested" 2>"${TMP_ROOT}/err" || rc=$?
 if (( rc == 0 )); then fail "add-sub must reject nested sub-issue parent"; exit 1; fi
 
-# Valid super-issue #10
+# Valid super-issue #10 (seed counter at 10 so first sub-issue is #11)
+printf '10' > "${STATE_DIR}/counter_issue"
 cat <<'JSON' > "${STATE_DIR}/issue_10.json"
-{"id":10010,"number":10,"state":"open","labels":[{"name":"super-issue"},{"name":"epic-esque"},{"name":"wow"}]}
+{"id":10010,"number":10,"state":"open","title":"feat: parent epic","labels":[{"name":"super-issue"},{"name":"epic-esque"},{"name":"wow"}],"assignees":[{"login":"tester"}],"type":{"name":"Feature"}}
 JSON
 
-# P0 -> Urgent (no gh label create P0)
+# P0 -> Urgent (no gh label create P0), inferred Feature from feat: prefix, AND super #10 blocked-by #11!
 : > "${GH_LOG}"
-sub1="$(run_ctl add-sub 10 P0 "feat: p0 work" "Body 0" 2>"${TMP_ROOT}/err")"
-assert_eq "10" "${sub1}" "add-sub prints created sub-issue number"
+sub1="$(run_ctl add-sub 10 P0 "feat: p0 work" "Implement primary workflow" 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${sub1}" "add-sub prints created sub-issue number"
 log_txt="$(cat "${GH_LOG}")"
 assert_not_contains "${log_txt}" "gh | label | create" "add-sub P0 MUST NOT clobber P0 label"
-assert_contains "${log_txt}" "--assignee | @me" "add-sub passes --assignee @me"
-assert_contains "${log_txt}" "--type | Task" "add-sub defaults --type Task"
+assert_contains "${log_txt}" "--assignee | tester" "add-sub passes resolved default assignee (authenticated user fallback)"
+assert_contains "${log_txt}" "--type | Feature" "add-sub infers --type Feature from feat: title/description"
 assert_contains "${log_txt}" "--label | sub-issue,issue,work,P0" "add-sub applies canonical sub-issue labels"
-assert_contains "${log_txt}" "repos/acme/demo/issues/10/sub_issues" "add-sub links parent via sub_issues API"
+assert_contains "${log_txt}" "repos/acme/demo/issues/10/sub_issues | -F | sub_issue_id=10011" "add-sub links parent via sub_issues API"
+assert_contains "${log_txt}" "gh | api | -X | POST | repos/acme/demo/issues/10/dependencies/blocked_by | -F | issue_id=10011" "add-sub immediately links super #10 blocked-by sub #11"
 assert_contains "${log_txt}" "fieldName=Priority" "add-sub sets Priority field"
 assert_contains "${log_txt}" "value=Urgent" "add-sub P0 maps to Urgent"
 assert_not_contains "${log_txt}" "Target date" "add-sub NEVER sets Target date"
 assert_log_order "gh | issue | create" "statusId=PS_TODO" "add-sub sets status after creation"
 
-# P1 -> High (no gh label create P1)
+# P1 -> High (no gh label create P1) + chore: infers Task
 : > "${GH_LOG}"
-run_ctl add-sub 10 P1 "feat: p1 work" >/dev/null 2>"${TMP_ROOT}/err"
+run_ctl add-sub 10 P1 "chore: p1 maintenance" "Refactor helper scripts" >/dev/null 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
 assert_not_contains "${log_txt}" "gh | label | create" "add-sub P1 MUST NOT clobber P1 label"
+assert_contains "${log_txt}" "--type | Task" "add-sub infers --type Task from chore: title/description"
 assert_contains "${log_txt}" "--label | sub-issue,issue,work,P1" "add-sub applies P1 label"
 assert_contains "${log_txt}" "value=High" "add-sub P1 maps to High"
 
-# P2 -> Medium (no gh label create P2)
+# P2 -> Medium (no gh label create P2) + fix: infers Bug
 : > "${GH_LOG}"
-run_ctl add-sub 10 P2 "feat: p2 work" >/dev/null 2>"${TMP_ROOT}/err"
+run_ctl add-sub 10 P2 "fix: p2 crash" "Prevent crash on empty input" >/dev/null 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
 assert_not_contains "${log_txt}" "gh | label | create" "add-sub P2 MUST NOT clobber P2 label"
+assert_contains "${log_txt}" "--type | Bug" "add-sub infers --type Bug from fix: title/description"
 assert_contains "${log_txt}" "--label | sub-issue,issue,work,P2" "add-sub applies P2 label"
 assert_contains "${log_txt}" "value=Medium" "add-sub P2 maps to Medium"
 
 # P3 -> Low (DOES create P3 label!) + links + Backlog status
 : > "${GH_LOG}"
-run_ctl add-sub 10 P3 "feat: p3 work" "Body 3" \
-  --blocked-by 2 --blocking 3 --relates-to 4 --status Backlog >/dev/null 2>"${TMP_ROOT}/err"
+sub_p3="$(run_ctl add-sub 10 P3 "feat: p3 work" "Body 3" \
+  --blocked-by 2 --blocking 3 --relates-to 4 --status Backlog 2>"${TMP_ROOT}/err")"
 log_txt="$(cat "${GH_LOG}")"
 assert_contains "${log_txt}" "gh | label | create | P3 | --color | 1D76DB | --description | Priority tier P3" "add-sub P3 creates dynamic P3 label"
 assert_contains "${log_txt}" "value=Low" "add-sub P3 maps to Low"
-assert_contains "${log_txt}" "--add-blocked-by | 2" "add-sub applies --blocked-by"
-assert_contains "${log_txt}" "--add-blocking | 3" "add-sub applies --blocking"
+assert_contains "${log_txt}" "gh | api | -X | POST | repos/acme/demo/issues/${sub_p3}/dependencies/blocked_by | -F | issue_id=10002" "add-sub applies --blocked-by via REST"
+assert_contains "${log_txt}" "gh | api | -X | POST | repos/acme/demo/issues/3/dependencies/blocked_by | -F | issue_id=$(( 10000 + sub_p3 ))" "add-sub applies --blocking via REST"
 assert_contains "${log_txt}" "addRelatesTo" "add-sub applies --relates-to"
 assert_contains "${log_txt}" "statusId=PS_BACKLOG" "add-sub sets Backlog status"
 assert_log_order "gh | issue | create" "statusId=PS_BACKLOG" "add-sub Backlog set AFTER creation"
@@ -1201,8 +1799,8 @@ if (( rc == 0 )); then fail "add-sub must reject P1 blocking open P0 sibling bef
 assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "inverted blocking add-sub fails BEFORE gh issue create"
 
 : > "${GH_LOG}"
-run_ctl add-sub 10 P1 "feat: valid p1 blocked by p0" --blocked-by 11 >/dev/null 2>"${TMP_ROOT}/err"
-assert_contains "$(cat "${GH_LOG}")" "--add-blocked-by | 11" "add-sub allows P1 blocked-by open P0 sibling"
+sub_valid_dep="$(run_ctl add-sub 10 P1 "feat: valid p1 blocked by p0" --blocked-by 11 2>"${TMP_ROOT}/err")"
+assert_contains "$(cat "${GH_LOG}")" "gh | api | -X | POST | repos/acme/demo/issues/${sub_valid_dep}/dependencies/blocked_by | -F | issue_id=10011" "add-sub allows P1 blocked-by open P0 sibling via REST"
 pass "add-sub guards parent, validates P0..Pn, preserves P0-P2 labels, creates P3+, maps Priorities, and links relationships"
 
 # ------------------------------------------------------------------------------
@@ -1288,17 +1886,19 @@ run_ctl start-sub 10 11 "first-item" 2>"${TMP_ROOT}/err" || rc=$?
 if (( rc == 0 )); then fail "start-sub must reject blocked head #11"; exit 1; fi
 rm -f "${STATE_DIR}/blocked_by_11.json"
 
-# Valid start-sub on #11 (also test fallback when gh issue develop fails)
+# Valid start-sub on #11: when gh issue develop fails, falls back to GraphQL createLinkedBranch (still linked in Development!)
 : > "${GH_LOG}"
 printf 'Todo' > "${STATE_DIR}/status_10"
 MOCK_DEVELOP_FAIL=1 run_ctl start-sub 10 11 "first-item" 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
 (
   cd "${WORK_DIR}"
-  assert_eq "issue/11-first-item" "$(git rev-parse --abbrev-ref HEAD)" "start-sub checks out issue/11-first-item via fallback"
+  assert_eq "issue/11-first-item" "$(git rev-parse --abbrev-ref HEAD)" "start-sub checks out issue/11-first-item via GraphQL createLinkedBranch fallback"
 )
-assert_contains "${log_txt}" "repos/acme/demo/issues/10/assignees" "start-sub assigns @me to super-issue"
-assert_contains "${log_txt}" "repos/acme/demo/issues/11/assignees" "start-sub assigns @me to sub-issue"
+assert_contains "${log_txt}" "createLinkedBranch(" "start-sub falls back to GraphQL createLinkedBranch when gh issue develop fails"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-first-item" "start-sub GraphQL fallback links issue/11-first-item in Development"
+assert_contains "${log_txt}" "repos/acme/demo/issues/10/assignees" "start-sub ensures default assignee on super-issue"
+assert_contains "${log_txt}" "repos/acme/demo/issues/11/assignees" "start-sub ensures default assignee on sub-issue"
 assert_contains "${log_txt}" "issueId=ISSUE_NODE_10 | -f | statusId=PS_INPROG" "start-sub transitions super-issue Todo->In progress"
 assert_contains "${log_txt}" "issueId=ISSUE_NODE_11 | -f | statusId=PS_INPROG" "start-sub transitions sub-issue to In progress"
 
@@ -1333,7 +1933,7 @@ pr_num="$(run_ctl open-leaf-pr 10 11 "feat(core): implement first item (#11)" "D
 assert_eq "101" "${pr_num}" "open-leaf-pr prints PR number to stdout"
 log_txt="$(cat "${GH_LOG}")"
 assert_contains "${log_txt}" "--base | epic/10-lifecycle-epic" "open-leaf-pr targets epic branch"
-assert_contains "${log_txt}" "--assignee | @me" "open-leaf-pr assigns @me"
+assert_contains "${log_txt}" "--assignee | tester" "open-leaf-pr passes resolved default assignee"
 assert_contains "${log_txt}" "Super-Issue: #10\\nImplements #11" "open-leaf-pr prepends required body refs"
 assert_contains "${log_txt}" "addCloseIssueReferences" "open-leaf-pr links Development sidebar immediately"
 assert_contains "${log_txt}" "statusId=PS_INREV" "open-leaf-pr transitions sub-issue to In review"
@@ -1365,7 +1965,7 @@ assert_contains "${log_txt}" "repos/acme/demo/issues/101/assignees" "complete-su
 assert_contains "${log_txt}" "gh | pr | checks | 101 | --watch" "complete-sub watches checks"
 assert_contains "${log_txt}" "gh | pr | merge | 101 | --rebase | --delete-branch" "complete-sub defaults to --rebase"
 assert_contains "${log_txt}" "addCloseIssueReferences" "complete-sub ensures Development link before merge"
-assert_contains "${log_txt}" "closedByPullRequestsReferences(first: 20, includeClosedPrs: true)" "complete-sub verifies Development link after merge"
+assert_contains "${log_txt}" "closedByPullRequestsReferences(first: 100, includeClosedPrs: true)" "complete-sub verifies Development link after merge"
 assert_contains "${log_txt}" "fieldName=Effort | -f | value=Medium" "complete-sub sets post-completion Effort"
 assert_contains "${log_txt}" "statusId=PS_DONE" "complete-sub transitions sub-issue to Done"
 assert_not_contains "${log_txt}" "/comments" "complete-sub makes zero comment calls when EPIC_COMPUTE_COST is unset"
@@ -1390,8 +1990,13 @@ rc=0
 run_ctl open-final-pr 10 "feat: finish lifecycle epic (#10)" 2>"${TMP_ROOT}/err" || rc=$?
 if (( rc == 0 )); then fail "open-final-pr must fail when open sub-issues remain"; exit 1; fi
 
-# Mark queue empty -> succeeds
-printf '[[]]\n' > "${STATE_DIR}/sub_issues_10.json"
+# Mark all sub-issues closed and super #10 blocked-by closed subs -> succeeds
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]},{"id":10012,"number":12,"state":"closed","created_at":"2026-12-13T01:00:05Z","labels":[{"name":"P1"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"}]]
+JSON
 # open-final-pr --draft (omitted body AND explicit "" body): passes --draft and does NOT set In review
 : > "${GH_LOG}"
 draft_final_1="$(run_ctl open-final-pr 10 "feat: draft final omitted body (#10)" --draft 2>"${TMP_ROOT}/err")"
@@ -1415,7 +2020,7 @@ assert_eq "105" "${final_pr}" "open-final-pr prints PR number"
 log_txt="$(cat "${GH_LOG}")"
 assert_contains "${log_txt}" "--base | main" "open-final-pr targets default branch"
 assert_contains "${log_txt}" "--head | epic/10-lifecycle-epic" "open-final-pr uses epic branch"
-assert_contains "${log_txt}" "--assignee | @me" "open-final-pr assigns @me"
+assert_contains "${log_txt}" "--assignee | tester" "open-final-pr passes resolved default assignee"
 assert_contains "${log_txt}" "Super-Issue: #10\\nCloses #10" "open-final-pr prepends Super-Issue and Closes refs"
 assert_contains "${log_txt}" "addCloseIssueReferences" "open-final-pr links Development sidebar"
 assert_contains "${log_txt}" "statusId=PS_INREV" "open-final-pr transitions super-issue to In review"
@@ -1429,8 +2034,8 @@ assert_contains "${log_txt}" "gh | pr | merge | 105 | --rebase | --delete-branch
 assert_contains "${log_txt}" "fieldName=Effort | -f | value=High" "complete-epic sets rollup Effort"
 assert_contains "${log_txt}" "statusId=PS_DONE" "complete-epic transitions super-issue to Done"
 assert_not_contains "${log_txt}" "gh | issue | comment" "complete-epic posts zero cost comments by default"
-assert_log_order "gh | pr | merge | 105" "closedByPullRequestsReferences(first: 20, includeClosedPrs: true)" "complete-epic verifies Dev link right after merge"
-assert_log_order "closedByPullRequestsReferences(first: 20, includeClosedPrs: true)" "fieldName=Effort" "complete-epic verifies Dev link BEFORE set-effort"
+assert_log_order "gh | pr | merge | 105" "closedByPullRequestsReferences(first: 100, includeClosedPrs: true)" "complete-epic verifies Dev link right after merge"
+assert_log_order "closedByPullRequestsReferences(first: 100, includeClosedPrs: true)" "fieldName=Effort" "complete-epic verifies Dev link BEFORE set-effort"
 assert_log_order "addCloseIssueReferences" "statusId=PS_DONE" "complete-epic links Dev BEFORE Done"
 
 # Explicit --merge-method squash override on complete-epic
@@ -1811,6 +2416,12 @@ assert_contains "${patched_md}" "Session cost: \$0.19" "patched comment preserve
 assert_contains "${patched_md}" "Separate from GitHub's engineering Effort field" "plain-text comment notes Effort separation"
 
 # 14g. Stdin --cost-json - with Claude hook JSON + Effort kept strictly independent on complete-epic
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"}]]
+JSON
 : > "${GH_LOG}"
 rm -f "${STATE_DIR}/last_comment_post_10.md"
 printf '{"session_id":"claude-hook-7","model":{"id":"claude-opus-4"},"cost":{"total_cost_usd":2.5,"total_duration_ms":65000},"context_window":{"total_input_tokens":9000,"total_output_tokens":3000}}\n' \
@@ -1959,7 +2570,7 @@ assert_contains "${log_txt}" "gh | api | repos/acme/demo | --jq | .default_branc
 # 15c. ensure_project_item_id caches across multiple field edits in parent shell & sanitizes stray stderr
 reset_state
 MOCK_CAPABILITIES_MODE="empty_caps" MOCK_PROJECTS_MODE="single_open" MOCK_PROJECT_ADD_STDERR=1 \
-  run_ctl create-super "feat: cached proj" "cached-proj" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+  run_ctl create-super "feat: cached proj" "cached-proj" "Plan" --no-require-issue-type >/dev/null 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
 add_count="$(grep -c -F "gh | project | item-add" "${GH_LOG}" || true)"
 edit_count="$(grep -c -F "gh | project | item-edit | --id | PVTI_ITEM_42 |" "${GH_LOG}" || true)"
@@ -1969,9 +2580,778 @@ assert_eq "3" "${edit_count}" "all 3 item-edit calls receive sanitized PVTI_ITEM
 # Write-scope failure on item-add persists PROJECT_FALLBACK_AVAILABLE=false and short-circuits remaining edits
 reset_state
 MOCK_CAPABILITIES_MODE="empty_caps" MOCK_PROJECTS_MODE="single_open" MOCK_PROJECT_WRITE_ERROR=1 \
-  run_ctl create-super "feat: short circuit" "short-circuit" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+  run_ctl create-super "feat: short circuit" "short-circuit" "Plan" --no-require-issue-type >/dev/null 2>"${TMP_ROOT}/err"
 add_count="$(grep -c -F "gh | project | item-add" "${GH_LOG}" || true)"
 assert_eq "1" "${add_count}" "write-scope failure in ensure_project_item_id persists and short-circuits subsequent field edits"
 pass "multi-remote repo resolution, empty-repo default_branch fallback, and parent-shell project item caching work cleanly"
+
+# ------------------------------------------------------------------------------
+# 16. Default CODEOWNER assignee resolution & non-empty assignee invariant
+# ------------------------------------------------------------------------------
+commit_codeowners() {
+  local rel_path="$1"
+  local content="$2"
+  (
+    cd "${WORK_DIR}"
+    mkdir -p "$(dirname "${rel_path}")"
+    printf '%b' "${content}" > "${rel_path}"
+    git add "${rel_path}"
+    git commit -m "chore: add ${rel_path}" >/dev/null 2>&1
+    git push origin main >/dev/null 2>&1
+  )
+}
+
+# 16a. Precedence order: .github/CODEOWNERS > CODEOWNERS > docs/CODEOWNERS, last '*' wins,
+#      skips teams & emails & unassignable users, handles CRLF & inline comments.
+reset_state
+commit_codeowners "docs/CODEOWNERS" "* @docs-owner\n"
+commit_codeowners "CODEOWNERS" "* @root-owner\n"
+commit_codeowners ".github/CODEOWNERS" "# repo owners\r\n*.py @py-only\r\n* @old-default\r\n*   @acme/platform   dev@acme.com   @stale-owner   @primary-owner   # default owner\r\n"
+
+: > "${GH_LOG}"
+epic_co="$(MOCK_UNASSIGNABLE_USERS="stale-owner" run_ctl create-super "feat: codeowner epic" "co-epic" "Plan" 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${epic_co}" "create-super with CODEOWNERS prints issue number"
+log_txt="$(cat "${GH_LOG}")"
+err_txt="$(cat "${TMP_ROOT}/err")"
+assert_contains "${err_txt}" "Default CODEOWNER '@stale-owner' from '.github/CODEOWNERS' is not assignable" "warns and skips unassignable default CODEOWNER"
+assert_contains "${log_txt}" "gh | api | repos/acme/demo/assignees/primary-owner" "checks assignability of primary-owner"
+assert_contains "${log_txt}" "--assignee | primary-owner" "create-super assigns default CODEOWNER primary-owner"
+assert_not_contains "${log_txt}" "--assignee | old-default" "last '*' rule wins over earlier '*' rule"
+assert_not_contains "${log_txt}" "--assignee | root-owner" ".github/CODEOWNERS takes precedence over root CODEOWNERS"
+assert_not_contains "${log_txt}" "--assignee | docs-owner" ".github/CODEOWNERS takes precedence over docs/CODEOWNERS"
+assert_not_contains "${log_txt}" "--assignee | @acme/platform" "team entries in CODEOWNERS are never passed as assignees"
+
+# add-sub, start-sub, open-leaf-pr, complete-sub, open-final-pr, complete-epic, assign-default all use primary-owner
+cat <<'JSON' > "${STATE_DIR}/issue_10.json"
+{"id":10010,"number":10,"state":"open","labels":[{"name":"super-issue"},{"name":"epic-esque"},{"name":"wow"}],"assignees":[{"login":"primary-owner"}]}
+JSON
+: > "${GH_LOG}"
+sub_co="$(MOCK_UNASSIGNABLE_USERS="stale-owner" run_ctl add-sub 10 P0 "feat: co sub" "Body" 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${sub_co}" "add-sub with CODEOWNERS returns sub-issue #11"
+assert_contains "$(cat "${GH_LOG}")" "--assignee | primary-owner" "add-sub assigns default CODEOWNER primary-owner"
+
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+: > "${GH_LOG}"
+MOCK_UNASSIGNABLE_USERS="stale-owner" run_ctl start-sub 10 11 "co-task" 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "repos/acme/demo/issues/10/assignees | -f | assignees[]=primary-owner" "start-sub assigns primary-owner to super-issue"
+assert_contains "${log_txt}" "repos/acme/demo/issues/11/assignees | -f | assignees[]=primary-owner" "start-sub assigns primary-owner to sub-issue"
+
+(
+  cd "${WORK_DIR}"
+  printf 'co change\n' > co.txt
+  git add co.txt
+  git commit -m "feat(co): change (#11)" >/dev/null 2>&1
+)
+: > "${GH_LOG}"
+pr_co="$(MOCK_UNASSIGNABLE_USERS="stale-owner" run_ctl open-leaf-pr 10 11 "feat(co): change (#11)" 2>"${TMP_ROOT}/err")"
+assert_eq "101" "${pr_co}" "open-leaf-pr returns PR number"
+assert_contains "$(cat "${GH_LOG}")" "--assignee | primary-owner" "open-leaf-pr assigns default CODEOWNER primary-owner"
+
+: > "${GH_LOG}"
+MOCK_UNASSIGNABLE_USERS="stale-owner" run_ctl assign-default 42 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${GH_LOG}")" "repos/acme/demo/issues/42/assignees | -f | assignees[]=primary-owner" "assign-default assigns resolved CODEOWNER"
+
+# 16b. Root CODEOWNERS wins over docs/CODEOWNERS when .github/CODEOWNERS absent; docs/CODEOWNERS works alone
+reset_state
+commit_codeowners "docs/CODEOWNERS" "* @docs-only-owner\n"
+commit_codeowners "CODEOWNERS" "* @root-winner\n"
+: > "${GH_LOG}"
+run_ctl preflight >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "Default assignee: @root-winner (default CODEOWNER from CODEOWNERS)" "root CODEOWNERS takes precedence over docs/CODEOWNERS"
+
+reset_state
+commit_codeowners "docs/CODEOWNERS" "* @docs-only-owner\n"
+: > "${GH_LOG}"
+run_ctl preflight >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "Default assignee: @docs-only-owner (default CODEOWNER from docs/CODEOWNERS)" "docs/CODEOWNERS is used when higher-precedence files are absent"
+
+# 16c. Fallback to authenticated gh user when '*' is cleared, team/email-only, or unassignable
+reset_state
+commit_codeowners ".github/CODEOWNERS" "* @first-owner\n*\n"
+: > "${GH_LOG}"
+run_ctl preflight >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "Default assignee: @tester (authenticated gh user)" "trailing bare '*' clears default owner and falls back to authenticated user"
+
+reset_state
+commit_codeowners ".github/CODEOWNERS" "* @acme/team-only team@acme.com\n"
+: > "${GH_LOG}"
+run_ctl preflight >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "Default assignee: @tester (authenticated gh user)" "team/email-only '*' falls back to authenticated user"
+
+# 16d. Post-creation repair guarantees assignee is NEVER left empty
+reset_state
+commit_codeowners ".github/CODEOWNERS" "* @flaky-owner\n"
+: > "${GH_LOG}"
+# Initial gh issue create drops assignee AND POST flaky-owner drops assignee -> automatically falls back to @tester!
+MOCK_CREATE_DROP_ASSIGNEE=1 MOCK_ASSIGN_DROP_USERS="flaky-owner" \
+  run_ctl create-super "feat: repair assignee" "repair-assignee" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+err_txt="$(cat "${TMP_ROOT}/err")"
+assert_contains "${err_txt}" "has empty assignees after creation; enforcing default assignee" "detects empty assignees after creation"
+assert_contains "${log_txt}" "repos/acme/demo/issues/10/assignees | -f | assignees[]=flaky-owner" "retries default CODEOWNER first"
+assert_contains "${log_txt}" "repos/acme/demo/issues/10/assignees | -f | assignees[]=tester" "falls back to authenticated user when CODEOWNER assignment drops"
+
+# If even authenticated user cannot be assigned (still empty), command MUST exit non-zero!
+reset_state
+rc=0
+MOCK_CREATE_DROP_ASSIGNEE=1 MOCK_ASSIGN_DROP_USERS="tester" \
+  run_ctl create-super "feat: impossible assignee" "impossible-assignee" "Plan" >/dev/null 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "create-super must fail if assignees remain empty"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to ensure non-empty assignee" "hard fails when assignee cannot be populated"
+pass "default CODEOWNER precedence, fallbacks, and post-creation non-empty assignee invariant work cleanly"
+
+# ------------------------------------------------------------------------------
+# 17. Mandatory Development branch linking (start-sub, open-leaf-pr, link-branch)
+# ------------------------------------------------------------------------------
+reset_state
+epic_dev="$(run_ctl create-super "feat: dev link epic" "dev-link-epic" "Plan" 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${epic_dev}" "dev-link epic created"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_10")" "epic/10-dev-link-epic" "create-super links epic branch in Development"
+
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+
+# 17a. start-sub fails loudly if BOTH gh issue develop and GraphQL createLinkedBranch fail (NEVER unlinked!)
+: > "${GH_LOG}"
+rc=0
+MOCK_DEVELOP_FAIL=1 MOCK_CREATE_LINKED_BRANCH_FAIL=1 \
+  run_ctl start-sub 10 11 "hard-fail-branch" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "start-sub must fail loudly if branch cannot be linked in Development"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to link branch 'issue/11-hard-fail-branch' to issue #11 in Development" "start-sub failure explains Development link failure"
+
+# 17b. Normal start-sub uses gh issue develop and verifies Development branch link
+: > "${GH_LOG}"
+run_ctl start-sub 10 11 "linked-task" 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "gh | issue | develop | 11 | --base | epic/10-dev-link-epic | --name | issue/11-linked-task | --checkout" "start-sub invokes gh issue develop with --base epic branch"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-linked-task" "issue/11-linked-task is linked to sub-issue #11 in Development"
+(
+  cd "${WORK_DIR}"
+  assert_eq "issue/11-linked-task" "$(git rev-parse --abbrev-ref HEAD)" "start-sub checks out linked sub-issue branch"
+)
+
+# 17c. Manual local branch workflow: open-leaf-pr auto-links branch in Development BEFORE git push!
+reset_state
+run_ctl create-super "feat: manual branch epic" "manual-epic" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+(
+  cd "${WORK_DIR}"
+  git checkout -b "issue/11-local-only" "epic/10-manual-epic" >/dev/null 2>&1
+  printf 'manual change\n' > manual.txt
+  git add manual.txt
+  git commit -m "feat(core): manual local branch (#11)" >/dev/null 2>&1
+)
+: > "${GH_LOG}"
+pr_manual="$(run_ctl open-leaf-pr 10 11 "feat(core): manual local branch (#11)" 2>"${TMP_ROOT}/err")"
+assert_eq "101" "${pr_manual}" "open-leaf-pr succeeds on unpushed local branch by linking it first"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "gh | issue | develop | 11 | --base | epic/10-manual-epic | --name | issue/11-local-only" "open-leaf-pr creates linked branch BEFORE pushing"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-local-only" "issue/11-local-only is linked in sub-issue #11 Development"
+
+# 17d. Pre-existing UNLINKED remote branch fails loudly in open-leaf-pr with remediation guidance
+reset_state
+run_ctl create-super "feat: unlinked remote epic" "unlinked-epic" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+(
+  cd "${WORK_DIR}"
+  git checkout -b "issue/11-already-pushed" "epic/10-unlinked-epic" >/dev/null 2>&1
+  printf 'unlinked change\n' > unlinked.txt
+  git add unlinked.txt
+  git commit -m "feat(core): unlinked push (#11)" >/dev/null 2>&1
+  git push -u origin "issue/11-already-pushed" >/dev/null 2>&1
+)
+rc=0
+run_ctl open-leaf-pr 10 11 "feat(core): unlinked push (#11)" >/dev/null 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "open-leaf-pr must reject an already-pushed unlinked remote branch"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "already exists unlinked" "open-leaf-pr explains already-existing unlinked remote branch"
+
+# 17e. Standalone atomic helper link-branch auto-resolves parent epic branch and links in Development
+reset_state
+run_ctl create-super "feat: helper epic" "helper-epic" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+printf '10' > "${STATE_DIR}/parent_11"
+: > "${GH_LOG}"
+run_ctl link-branch 11 "issue/11-helper-branch" --checkout 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "gh | issue | develop | 11 | --base | epic/10-helper-epic | --name | issue/11-helper-branch | --checkout" "link-branch auto-resolves parent epic branch and invokes gh issue develop"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-helper-branch" "link-branch records Development branch link"
+(
+  cd "${WORK_DIR}"
+  assert_eq "issue/11-helper-branch" "$(git rev-parse --abbrev-ref HEAD)" "link-branch --checkout checks out linked branch"
+)
+pass "mandatory Development branch linking works across create-super, start-sub, open-leaf-pr, and link-branch"
+
+# ------------------------------------------------------------------------------
+# 18. Super-issue blocked-by ALL sub-issues, sync-super-blockers, 422 & >50 cap
+# ------------------------------------------------------------------------------
+reset_state
+epic_b="$(run_ctl create-super "feat: blocker epic" "blocker-epic" "Deliver modular API" 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${epic_b}" "blocker epic created"
+
+# 18a. add-sub immediately links super #10 blocked-by #11 via REST -F issue_id and verifies presence
+: > "${GH_LOG}"
+sub_b1="$(run_ctl add-sub 10 P0 "feat: api core" "Build core API" 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${sub_b1}" "first sub-issue is #11"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "gh | api | --method | POST | repos/acme/demo/issues/10/sub_issues | -F | sub_issue_id=10011" "add-sub links native parent first"
+assert_contains "${log_txt}" "gh | api | -X | POST | repos/acme/demo/issues/10/dependencies/blocked_by | -F | issue_id=10011" "add-sub immediately links #10 blocked-by #11 via REST -F issue_id"
+assert_log_order "repos/acme/demo/issues/10/sub_issues" "repos/acme/demo/issues/10/dependencies/blocked_by" "super blocked-by runs right after sub_issues"
+assert_contains "$(cat "${STATE_DIR}/blocked_by_10.json")" '"number":11' "blocked_by_10 state persists #11"
+
+# 18b. Concurrent race HTTP 422 duplicate succeeds safely ONLY after verifying presence
+: > "${GH_LOG}"
+MOCK_BLOCKED_BY_RACE_422=1 run_ctl link 10 blocked-by 12 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "idempotent HTTP 422 duplicate" "race HTTP 422 duplicate succeeds after verifying presence"
+assert_contains "$(cat "${STATE_DIR}/blocked_by_10.json")" '"number":12' "verified blocker #12 present after race 422"
+
+# 18c. Non-duplicate HTTP 422 (blocker NOT present) fails closed loudly
+rc=0
+MOCK_BLOCKED_BY_FAIL_422=1 run_ctl link 10 blocked-by 13 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "non-duplicate HTTP 422 must fail closed"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to link #10 blocked-by #13" "non-duplicate 422 fails with clear error"
+
+# 18d. sync-super-blockers repairs missing same-repo sub-issues & skips cross-repo sub-issues
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[
+  {"id":10011,"number":11,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"},
+  {"id":10012,"number":12,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"},
+  {"id":10014,"number":14,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"},
+  {"id":99001,"number":1,"state":"open","repository_url":"https://api.github.com/repos/other/repo"}
+]]
+JSON
+# Only #11 is currently in blocked_by_10 -> #12 and #14 must be repaired, cross-repo #1 skipped!
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"}]]
+JSON
+: > "${GH_LOG}"
+sync_out="$(run_ctl sync-super-blockers 10 2>"${TMP_ROOT}/err")"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${sync_out}" "OK: Super-issue #10 is blocked-by all same-repo sub-issues." "sync-super-blockers reports OK on stdout"
+assert_not_contains "${log_txt}" "POST | repos/acme/demo/issues/10/dependencies/blocked_by | -F | issue_id=10011" "sync-super-blockers skips already-linked #11"
+assert_contains "${log_txt}" "POST | repos/acme/demo/issues/10/dependencies/blocked_by | -F | issue_id=10012" "sync-super-blockers links missing #12"
+assert_contains "${log_txt}" "POST | repos/acme/demo/issues/10/dependencies/blocked_by | -F | issue_id=10014" "sync-super-blockers links missing #14"
+assert_not_contains "${log_txt}" "issue_id=99001" "sync-super-blockers ignores cross-repo sub-issue"
+
+# 18e. sync-super-blockers fails closed if 0 same-repo sub-issues
+printf '[[]]\n' > "${STATE_DIR}/sub_issues_10.json"
+rc=0
+run_ctl sync-super-blockers 10 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "sync-super-blockers must fail closed on 0 sub-issues"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "0 same-repo sub-issues" "0-sub error message is explicit"
+
+# 18f. sync-super-blockers fails closed if >50 sub-issues (GitHub 50-blocker platform cap)
+subs_51="[["
+for i in $(seq 1 51); do
+  (( i > 1 )) && subs_51+=","
+  snum=$(( 200 + i ))
+  subs_51+='{"id":'"$(( 10000 + snum ))"',"number":'"${snum}"',"state":"open","repository_url":"https://api.github.com/repos/acme/demo"}'
+done
+subs_51+="]]"
+printf '%s\n' "${subs_51}" > "${STATE_DIR}/sub_issues_10.json"
+printf '[[]]\n' > "${STATE_DIR}/blocked_by_10.json"
+rc=0
+run_ctl sync-super-blockers 10 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "sync-super-blockers must fail closed when >50 sub-issues"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "50 blocked-by" "50-blocker cap error is actionable"
+
+# 18g. add-sub fails BEFORE gh issue create when super already has 50 blockers
+blockers_50="[["
+for i in $(seq 1 50); do
+  (( i > 1 )) && blockers_50+=","
+  bnum=$(( 300 + i ))
+  blockers_50+='{"id":'"$(( 10000 + bnum ))"',"number":'"${bnum}"',"state":"open","repository_url":"https://api.github.com/repos/acme/demo"}'
+done
+blockers_50+="]]"
+printf '%s\n' "${blockers_50}" > "${STATE_DIR}/blocked_by_10.json"
+: > "${GH_LOG}"
+rc=0
+run_ctl add-sub 10 P0 "feat: 51st sub" "Should fail pre-check" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "add-sub must fail when super already has 50 blockers"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "50 blocked-by" "add-sub reports 50-blocker cap"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "add-sub fails BEFORE creating orphaned 51st sub-issue"
+
+# 18h. Lifecycle super-blocker verification & open-blocker gate on open-final-pr & complete-epic
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+printf '[[]]\n' > "${STATE_DIR}/blocked_by_10.json"
+: > "${GH_LOG}"
+run_ctl start-sub 10 11 "repair-blocker" 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/blocked_by_10.json")" '"number":11' "start-sub repairs missing #10 blocked-by #11"
+
+# Even if all sub-issues are closed, an open external blocker #99 MUST block open-final-pr & complete-epic!
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed"},{"id":10099,"number":99,"state":"open"}]]
+JSON
+rc=0
+run_ctl open-final-pr 10 "feat: blocked final (#10)" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "open-final-pr must fail when super-issue has open blocker #99"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "open blocked-by dependencies remain: #99" "open-final-pr names open blocker #99"
+
+rc=0
+run_ctl complete-epic 10 105 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "complete-epic must fail when super-issue has open blocker #99"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "open blocked-by dependencies remain: #99" "complete-epic names open blocker #99"
+pass "super-issue blocked-by all sub-issues, sync-super-blockers, 422 idempotency, 50-blocker cap, and open-blocker gates work cleanly"
+
+# ------------------------------------------------------------------------------
+# 19. Multi-branch link-branch, diverged warning, multi-PR link-dev, & open-final-pr
+# ------------------------------------------------------------------------------
+reset_state
+run_ctl create-super "feat: multi dev epic" "multi-dev" "Multi-branch and multi-PR test" >/dev/null 2>"${TMP_ROOT}/err"
+printf '10' > "${STATE_DIR}/parent_11"
+
+# 19a. Backward-compatible positional 3-arg link-branch <issue_num> <branch> [base_ref]
+: > "${GH_LOG}"
+run_ctl link-branch 11 "issue/11-pos-branch" "epic/10-multi-dev" 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${GH_LOG}")" "gh | issue | develop | 11 | --base | epic/10-multi-dev | --name | issue/11-pos-branch" "positional 3-arg link-branch honors base_ref"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-pos-branch" "positional 3-arg link-branch persists link"
+
+# 19b. Multi-branch link-branch --branch <b1> --branch <b2> [--base <ref>]
+: > "${GH_LOG}"
+run_ctl link-branch 11 --branch "issue/11-part-a" --branch "issue/11-part-b" --base "epic/10-multi-dev" 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-part-a" "multi-branch link-branch links part-a"
+assert_contains "$(cat "${STATE_DIR}/linked_branches_11")" "issue/11-part-b" "multi-branch link-branch links part-b"
+
+# Reject --checkout with multiple branches and reject >10 branches
+rc=0
+run_ctl link-branch 11 --branch "issue/11-x" --branch "issue/11-y" --checkout 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "link-branch must reject --checkout with multiple branches"; exit 1; fi
+
+rc=0
+run_ctl link-branch 11 \
+  --branch b1 --branch b2 --branch b3 --branch b4 --branch b5 \
+  --branch b6 --branch b7 --branch b8 --branch b9 --branch b10 --branch b11 \
+  2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "link-branch must reject >10 branches"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "10 items" "link-branch reports 10-link Development limit"
+
+# 19c. Diverged local branch detection before ensure_linked_branch
+(
+  cd "${WORK_DIR}"
+  git checkout -b "issue/11-diverged" "epic/10-multi-dev" >/dev/null 2>&1
+  printf 'local work\n' > local_div.txt
+  git add local_div.txt
+  git commit -m "feat: local diverged work (#11)" >/dev/null 2>&1
+  # Advance epic/10-multi-dev on origin so issue/11-diverged is missing upstream epic commit
+  git checkout "epic/10-multi-dev" >/dev/null 2>&1
+  printf 'upstream epic commit\n' > upstream.txt
+  git add upstream.txt
+  git commit -m "chore: advance epic branch" >/dev/null 2>&1
+  git push origin "epic/10-multi-dev" >/dev/null 2>&1
+  git checkout "issue/11-diverged" >/dev/null 2>&1
+)
+run_ctl link-branch 11 "issue/11-diverged" --base "epic/10-multi-dev" 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "has diverged from 'origin/epic/10-multi-dev'" "ensure_linked_branch warns when local branch diverged from base"
+
+# 19d. Multi-PR link-dev passes all PR Node IDs in one addCloseIssueReferences call & verifies all with includeClosedPrs: true
+: > "${GH_LOG}"
+run_ctl link-dev 11 201 202 203 2>"${TMP_ROOT}/err"
+log_txt="$(cat "${GH_LOG}")"
+assert_contains "${log_txt}" "pullRequestIds[]=PR_NODE_201 | -f | pullRequestIds[]=PR_NODE_202 | -f | pullRequestIds[]=PR_NODE_203" "multi-PR link-dev sends all PR Node IDs in one batch"
+assert_contains "${log_txt}" "closedByPullRequestsReferences(first: 100, includeClosedPrs: true)" "multi-PR link-dev verifies with first: 100, includeClosedPrs: true"
+assert_eq "201,202,203" "$(cat "${STATE_DIR}/dev_links_11")" "all 3 PRs persisted in dev_links_11"
+
+# Partial batch failure retry when one PR is already linked
+: > "${GH_LOG}"
+MOCK_DEV_LINK_BATCH_FAIL_ONCE=1 run_ctl link-dev 11 201 204 2>"${TMP_ROOT}/err"
+assert_eq "201,202,203,204" "$(cat "${STATE_DIR}/dev_links_11")" "partial batch duplicate failure falls back to linking missing PR #204"
+
+# Dropped PR fails closed during verification
+rc=0
+MOCK_DEV_LINK_DROP_PR=206 run_ctl link-dev 11 205 206 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "link-dev must fail closed if any requested PR is missing after write"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "#206" "link-dev verification error names missing PR #206"
+
+# >10 PR cap rejected
+rc=0
+run_ctl link-dev 11 1 2 3 4 5 6 7 8 9 10 11 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "link-dev must reject >10 PRs"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "10 per issue" "link-dev reports 10-PR Development limit"
+
+# 19e. open-final-pr with pre-existing unlinked origin/epic/* warns loudly (never silently skips) & enforces PR linkage
+reset_state
+(
+  cd "${WORK_DIR}"
+  git checkout -b "epic/10-legacy-unlinked" main >/dev/null 2>&1
+  printf 'legacy epic\n' > legacy.txt
+  git add legacy.txt
+  git commit -m "feat: legacy epic work (#10)" >/dev/null 2>&1
+  git push -u origin "epic/10-legacy-unlinked" >/dev/null 2>&1
+)
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed"}]]
+JSON
+: > "${GH_LOG}"
+legacy_pr="$(run_ctl open-final-pr 10 "feat: integrate legacy epic (#10)" "Summary" 2>"${TMP_ROOT}/err")"
+err_txt="$(cat "${TMP_ROOT}/err")"
+log_txt="$(cat "${GH_LOG}")"
+assert_eq "101" "${legacy_pr}" "open-final-pr succeeds on unlinked origin/epic/* by enforcing explicit PR linkage"
+assert_contains "${err_txt}" "already exists unlinked on GitHub (createLinkedBranch cannot retroactively link" "open-final-pr warns explicitly rather than silently skipping"
+assert_contains "${log_txt}" "addCloseIssueReferences" "open-final-pr explicitly links final PR via addCloseIssueReferences"
+assert_contains "$(cat "${STATE_DIR}/dev_links_10")" "101" "open-final-pr verifies final PR #101 in Development"
+pass "multi-branch link-branch, diverged warning, multi-PR link-dev, and open-final-pr unlinked-remote handling work cleanly"
+
+# ------------------------------------------------------------------------------
+# 20. Mandatory Issue Type inference (infer-type, custom types, REST fallback, fail-closed)
+# ------------------------------------------------------------------------------
+reset_state
+# 20a. Standard Bug / Feature / Task inference for BOTH super and sub (with & without prefixes)
+assert_eq "Bug" "$(run_ctl infer-type super --title "fix: resolve auth crash" --body "Fix intermittent panic and regression" 2>"${TMP_ROOT}/err")" "super fix: infers Bug"
+assert_eq "Feature" "$(run_ctl infer-type super --title "Add multi-tenant OAuth SSO" --body "Introduce SAML and OIDC sign-in capability for enterprise users" 2>"${TMP_ROOT}/err")" "super goal infers Feature without prefix"
+assert_eq "Task" "$(run_ctl infer-type super --title "Migrate CI pipelines to Actions v4" --body "Refactor workflow YAML, upgrade dependencies, and clean up legacy scripts" 2>"${TMP_ROOT}/err")" "super goal infers Task without prefix"
+assert_eq "Bug" "$(run_ctl infer-type sub --title "Worker pool memory handling" --body "Fix memory leak and crash under high concurrency" 2>"${TMP_ROOT}/err")" "sub description infers Bug without prefix"
+assert_eq "Feature" "$(run_ctl infer-type sub --title "CSV audit export" --body "Implement export endpoint so users can download reports" 2>"${TMP_ROOT}/err")" "sub description infers Feature without prefix"
+assert_eq "Task" "$(run_ctl infer-type sub --title "test: parser edge cases" --body "Add unit tests and verify coverage" 2>"${TMP_ROOT}/err")" "sub test: infers Task"
+
+# --body-file and stdin '-' support
+printf 'Fix null pointer crash and regression in webhook handler\n' > "${TMP_ROOT}/body.txt"
+assert_eq "Bug" "$(run_ctl infer-type sub --title "Webhook handler stability" --body-file "${TMP_ROOT}/body.txt" 2>"${TMP_ROOT}/err")" "infer-type reads --body-file"
+assert_eq "Task" "$(printf 'Refactor test fixtures and CI lint pipeline\n' | run_ctl infer-type sub --title "Cleanup harness" --body-file - 2>"${TMP_ROOT}/err")" "infer-type reads --body-file -"
+
+# 20b. Custom enabled repo types (Security, Documentation) + disabled type (Legacy) NEVER selected/accepted
+assert_eq "Security" "$(MOCK_CAPABILITIES_MODE="custom_types" run_ctl infer-type sub --title "security: harden JWT verification" --body "Patch CVE vulnerability and prevent bypass" 2>"${TMP_ROOT}/err")" "custom_types infers Security"
+assert_eq "Documentation" "$(MOCK_CAPABILITIES_MODE="custom_types" run_ctl infer-type sub --title "docs: update CLI reference" --body "Update README and API guides" 2>"${TMP_ROOT}/err")" "custom_types infers Documentation"
+assert_eq "Task" "$(MOCK_CAPABILITIES_MODE="custom_types" run_ctl infer-type sub --title "Clean up Legacy module" --body "Refactor Legacy helpers" 2>"${TMP_ROOT}/err")" "disabled Legacy type is never selected"
+
+# 20c. Pure custom-only repo (Story, Defect, Chore — zero standard Bug/Feature/Task)
+assert_eq "Defect" "$(MOCK_CAPABILITIES_MODE="custom_only" run_ctl infer-type super --title "fix: login crash" --body "Resolve crash and regression" 2>"${TMP_ROOT}/err")" "custom_only maps bug signals to Defect"
+assert_eq "Story" "$(MOCK_CAPABILITIES_MODE="custom_only" run_ctl infer-type super --title "feat: dark mode" --body "Introduce user theme support" 2>"${TMP_ROOT}/err")" "custom_only maps feature signals to Story"
+assert_eq "Chore" "$(MOCK_CAPABILITIES_MODE="custom_only" run_ctl infer-type sub --title "refactor: simplify parser" --body "Maintenance and cleanup" 2>"${TMP_ROOT}/err")" "custom_only maps task signals to Chore"
+
+# 20d. Single enabled repo type always resolves to that type
+assert_eq "WorkItem" "$(MOCK_CAPABILITIES_MODE="single_type" run_ctl infer-type sub --title "fix: crash" 2>"${TMP_ROOT}/err")" "single_type always returns WorkItem"
+
+# 20e. GraphQL empty issueTypes falls back to REST GET /repos/{owner}/{repo}/issue-types
+: > "${GH_LOG}"
+rest_inferred="$(MOCK_CAPABILITIES_MODE="gql_types_empty" run_ctl infer-type sub --title "security: patch CVE" --body "Security hardening" 2>"${TMP_ROOT}/err")"
+assert_eq "Security" "${rest_inferred}" "REST /issue-types fallback discovers enabled Security type"
+assert_contains "$(cat "${GH_LOG}")" "repos/acme/demo/issue-types" "load_repo_capabilities falls back to REST issue-types"
+
+# 20f. create-super default --type auto infers Bug / Task / Feature from goal (never hardcoded Feature!)
+reset_state
+bug_epic="$(run_ctl create-super "fix: eliminate OOM crash" "fix-oom" "Resolve memory leak and panic" 2>"${TMP_ROOT}/err")"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_${bug_epic}")" "create-super --type auto infers Bug for bug-fix epic"
+
+reset_state
+task_epic="$(run_ctl create-super "refactor: modernize CI pipelines" "ci-modernize" "Upgrade dependencies and clean up scripts" 2>"${TMP_ROOT}/err")"
+assert_eq "Task" "$(cat "${STATE_DIR}/type_${task_epic}")" "create-super --type auto infers Task for refactor/CI epic"
+
+# Explicit disabled/invalid --type fails closed BEFORE gh issue create!
+reset_state
+: > "${GH_LOG}"
+rc=0
+MOCK_CAPABILITIES_MODE="custom_types" run_ctl create-super "feat: bad type" "bad-type" --type Legacy 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "create-super must reject disabled Issue Type Legacy"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "is not enabled on acme/demo" "disabled type error lists enabled types"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "invalid/disabled --type fails BEFORE gh issue create"
+
+# 20g. Zero enabled types fails closed with Settings -> Planning -> Issue types guidance; --no-require-issue-type opts out
+reset_state
+: > "${GH_LOG}"
+rc=0
+MOCK_CAPABILITIES_MODE="empty_caps" run_ctl create-super "feat: zero types" "zero-types" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "create-super must fail closed when repo has zero enabled Issue Types"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Settings -> Planning -> Issue types" "zero-types error provides GitHub UI guidance"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "zero-types fails BEFORE gh issue create"
+
+rc=0
+MOCK_CAPABILITIES_MODE="empty_caps" run_ctl infer-type super --title "feat: x" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "infer-type must fail closed when zero types enabled"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Settings -> Planning -> Issue types" "infer-type error gives UI guidance"
+
+rc=0
+MOCK_CAPABILITIES_MODE="empty_caps" run_ctl set-type 42 Task 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "set-type must fail closed when zero types enabled"; exit 1; fi
+
+# Explicit --no-require-issue-type opts out cleanly on create-super, add-sub, and ensure-type
+opt_epic="$(MOCK_CAPABILITIES_MODE="empty_caps" run_ctl create-super "feat: optout epic" "optout-epic" --no-require-issue-type 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${opt_epic}" "create-super --no-require-issue-type succeeds when 0 types enabled"
+assert_eq "NONE" "$(MOCK_CAPABILITIES_MODE="empty_caps" run_ctl ensure-type 10 --no-require-issue-type 2>"${TMP_ROOT}/err")" "ensure-type --no-require-issue-type prints NONE when 0 types enabled"
+pass "mandatory Issue Type inference, custom/REST type discovery, invalid/disabled rejection, and zero-types fail-closed + opt-out work cleanly"
+
+# ------------------------------------------------------------------------------
+# 21. ensure-type, silent-drop post-write repair, 3-tier fallback & lifecycle repair
+# ------------------------------------------------------------------------------
+reset_state
+# 21a. Silent drop on gh issue create -> verify_or_repair_issue_type repairs via gh issue edit
+: > "${GH_LOG}"
+rep_epic="$(MOCK_CREATE_DROP_TYPE=1 run_ctl create-super "fix: silent drop epic" "silent-drop" "Fix crash" 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${rep_epic}" "create-super recovers from silent drop of Issue Type"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_10")" "repaired super-issue type is persisted as Bug"
+assert_contains "$(cat "${GH_LOG}")" "gh | issue | edit | 10 | --type | Bug" "post-create silent drop repaired via gh issue edit"
+
+# 21b. Tier 2 fallback: gh issue edit drops silently -> REST PATCH repairs & verifies
+: > "${STATE_DIR}/type_10"
+: > "${GH_LOG}"
+t_patch="$(MOCK_ISSUE_EDIT_TYPE_DROP=1 run_ctl ensure-type 10 --role super --type Feature 2>"${TMP_ROOT}/err")"
+assert_eq "Feature" "${t_patch}" "ensure-type repairs via REST PATCH when gh issue edit silently drops"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "REST PATCH persisted Feature"
+assert_contains "$(cat "${GH_LOG}")" "gh | api | -X | PATCH | repos/acme/demo/issues/10 | -f | type=Feature" "REST PATCH fallback invoked"
+
+# 21c. Tier 3 fallback: gh issue edit fails AND REST PATCH drops -> GraphQL updateIssueIssueType repairs & verifies
+: > "${STATE_DIR}/type_10"
+: > "${GH_LOG}"
+t_gql="$(MOCK_ISSUE_EDIT_TYPE_FAIL=1 MOCK_PATCH_TYPE_DROP=1 run_ctl ensure-type 10 --role super --type Task 2>"${TMP_ROOT}/err")"
+assert_eq "Task" "${t_gql}" "ensure-type repairs via GraphQL updateIssueIssueType when edit and PATCH fail/drop"
+assert_eq "Task" "$(cat "${STATE_DIR}/type_10")" "GraphQL updateIssueIssueType persisted Task"
+assert_contains "$(cat "${GH_LOG}")" "updateIssueIssueType" "GraphQL updateIssueIssueType fallback invoked"
+
+# 21d. All 3 tiers fail/drop -> MUST fail closed loudly!
+: > "${STATE_DIR}/type_10"
+rc=0
+MOCK_ISSUE_EDIT_TYPE_DROP=1 MOCK_PATCH_TYPE_DROP=1 MOCK_GQL_UPDATE_TYPE_DROP=1 \
+  run_ctl set-type 10 Bug 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "set-type must fail closed when all 3 Issue Type write tiers drop"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to set and verify GitHub Issue Type 'Bug' on issue #10" "fail-closed error reports read-back failure"
+
+# 21e. ensure-type auto-infers role from super-issue label and repairs unset Issue Type automatically
+cat <<'JSON' > "${STATE_DIR}/issue_25.json"
+{"id":10025,"number":25,"state":"open","title":"fix: race condition in queue","body":"Prevent deadlock","labels":[{"name":"super-issue"},{"name":"epic-esque"},{"name":"wow"}],"assignees":[{"login":"tester"}],"type":null}
+JSON
+t_auto="$(run_ctl ensure-type 25 2>"${TMP_ROOT}/err")"
+assert_eq "Bug" "${t_auto}" "ensure-type auto-infers Bug for untyped issue #25"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_25")" "ensure-type persisted inferred Bug on #25"
+
+# 21f. Lifecycle commands (add-sub, start-sub, open-leaf-pr, complete-sub, open-final-pr, complete-epic) repair unset Issue Types
+reset_state
+run_ctl create-super "feat: type lifecycle epic" "type-life" "Deliver endpoints" >/dev/null 2>"${TMP_ROOT}/err"
+# Unset super #10 type -> add-sub must repair BOTH super #10 and dropped sub #11!
+: > "${STATE_DIR}/type_10"
+sub_tl="$(MOCK_CREATE_DROP_TYPE=1 run_ctl add-sub 10 P0 "fix: handle null body" "Prevent crash" 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${sub_tl}" "add-sub created #11"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "add-sub repaired unset super #10 type to Feature"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_11")" "add-sub repaired dropped sub #11 type to Bug"
+
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+: > "${STATE_DIR}/type_10"
+: > "${STATE_DIR}/type_11"
+run_ctl start-sub 10 11 "fix-null" 2>"${TMP_ROOT}/err"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "start-sub repaired unset super #10 type"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_11")" "start-sub repaired unset sub #11 type"
+
+(
+  cd "${WORK_DIR}"
+  printf 'fix\n' > fix.txt
+  git add fix.txt
+  git commit -m "fix(api): handle null body (#11)" >/dev/null 2>&1
+)
+: > "${STATE_DIR}/type_10"
+: > "${STATE_DIR}/type_11"
+pr_tl="$(run_ctl open-leaf-pr 10 11 "fix(api): handle null body (#11)" 2>"${TMP_ROOT}/err")"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "open-leaf-pr repaired unset super #10 type"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_11")" "open-leaf-pr repaired unset sub #11 type"
+
+: > "${STATE_DIR}/type_10"
+: > "${STATE_DIR}/type_11"
+run_ctl complete-sub 10 11 "${pr_tl}" 2>"${TMP_ROOT}/err"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "complete-sub repaired unset super #10 type"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_11")" "complete-sub repaired unset sub #11 type"
+
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed"}]]
+JSON
+: > "${STATE_DIR}/type_10"
+fpr_tl="$(run_ctl open-final-pr 10 "feat: finish type lifecycle (#10)" 2>"${TMP_ROOT}/err")"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "open-final-pr repaired unset super #10 type"
+
+: > "${STATE_DIR}/type_10"
+run_ctl complete-epic 10 "${fpr_tl}" 2>"${TMP_ROOT}/err"
+assert_eq "Feature" "$(cat "${STATE_DIR}/type_10")" "complete-epic repaired unset super #10 type"
+pass "ensure-type, post-write silent-drop repair, 3-tier write fallback, and full lifecycle Issue Type repair work cleanly"
+
+# ------------------------------------------------------------------------------
+# 22. Complete Assignee enforcement across EVERY lifecycle command (nothing unassigned)
+# ------------------------------------------------------------------------------
+reset_state
+commit_codeowners ".github/CODEOWNERS" "* @epic-owner\n"
+# create-super: even if initial create drops assignee, super #10 ends assigned
+MOCK_CREATE_DROP_ASSIGNEE=1 run_ctl create-super "feat: assignee coverage epic" "assign-cov" "Plan" >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "create-super enforces super assignee"
+
+# add-sub: unassign super #10 AND drop created sub #11 assignee -> BOTH repaired!
+: > "${STATE_DIR}/assignees_10"
+MOCK_CREATE_DROP_ASSIGNEE=1 run_ctl add-sub 10 P0 "feat: assign sub" "Body" >/dev/null 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "add-sub repairs unassigned super-issue #10"
+assert_contains "$(cat "${STATE_DIR}/assignees_11")" "epic-owner" "add-sub repairs unassigned sub-issue #11"
+
+# start-sub: unassign BOTH super #10 and sub #11 -> BOTH repaired!
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+: > "${STATE_DIR}/assignees_10"
+: > "${STATE_DIR}/assignees_11"
+run_ctl start-sub 10 11 "assign-work" 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "start-sub enforces super-issue #10 assignee"
+assert_contains "$(cat "${STATE_DIR}/assignees_11")" "epic-owner" "start-sub enforces sub-issue #11 assignee"
+
+# open-leaf-pr: unassign super #10, sub #11, AND drop PR #101 assignee -> ALL 3 repaired!
+(
+  cd "${WORK_DIR}"
+  printf 'assign change\n' > assign.txt
+  git add assign.txt
+  git commit -m "feat(auth): assign work (#11)" >/dev/null 2>&1
+)
+: > "${STATE_DIR}/assignees_10"
+: > "${STATE_DIR}/assignees_11"
+pr_ac="$(MOCK_CREATE_DROP_ASSIGNEE=1 run_ctl open-leaf-pr 10 11 "feat(auth): assign work (#11)" 2>"${TMP_ROOT}/err")"
+assert_eq "101" "${pr_ac}" "open-leaf-pr created PR #101"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "open-leaf-pr repairs unassigned super-issue #10"
+assert_contains "$(cat "${STATE_DIR}/assignees_11")" "epic-owner" "open-leaf-pr repairs unassigned sub-issue #11"
+assert_contains "$(cat "${STATE_DIR}/assignees_101")" "epic-owner" "open-leaf-pr repairs unassigned leaf PR #101"
+
+# complete-sub: unassign super #10, sub #11, and PR #101 -> ALL 3 repaired!
+: > "${STATE_DIR}/assignees_10"
+: > "${STATE_DIR}/assignees_11"
+: > "${STATE_DIR}/assignees_101"
+run_ctl complete-sub 10 11 101 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "complete-sub repairs unassigned super-issue #10"
+assert_contains "$(cat "${STATE_DIR}/assignees_11")" "epic-owner" "complete-sub repairs unassigned sub-issue #11"
+assert_contains "$(cat "${STATE_DIR}/assignees_101")" "epic-owner" "complete-sub repairs unassigned leaf PR #101"
+
+# open-final-pr: unassign super #10 AND drop PR #102 assignee -> BOTH repaired!
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed"}]]
+JSON
+: > "${STATE_DIR}/assignees_10"
+fpr_ac="$(MOCK_CREATE_DROP_ASSIGNEE=1 run_ctl open-final-pr 10 "feat: finish assign coverage (#10)" 2>"${TMP_ROOT}/err")"
+assert_eq "102" "${fpr_ac}" "open-final-pr created PR #102"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "open-final-pr repairs unassigned super-issue #10"
+assert_contains "$(cat "${STATE_DIR}/assignees_102")" "epic-owner" "open-final-pr repairs unassigned final PR #102"
+
+# complete-epic: unassign super #10 AND PR #102 -> BOTH repaired!
+: > "${STATE_DIR}/assignees_10"
+: > "${STATE_DIR}/assignees_102"
+run_ctl complete-epic 10 102 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/assignees_10")" "epic-owner" "complete-epic repairs unassigned super-issue #10"
+assert_contains "$(cat "${STATE_DIR}/assignees_102")" "epic-owner" "complete-epic repairs unassigned final PR #102"
+pass "complete assignee enforcement repairs unassigned super-issues, sub-issues, and PRs across every lifecycle command"
+
+# ------------------------------------------------------------------------------
+# 23. Verifier regression tests (422/#50/HTTP 500, GITHUB_TOKEN 403, fail-closed API reads)
+# ------------------------------------------------------------------------------
+reset_state
+
+# 23a. Finding #1: 422 duplicate on issue #50 and #150 (body contains '50') succeeds idempotently;
+#      HTTP 500 and API rate limit are NEVER misreported as the 50-blocker cap.
+: > "${GH_LOG}"
+MOCK_BLOCKED_BY_RACE_422=1 run_ctl link 10 blocked-by 50 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "idempotent HTTP 422 duplicate" "422 duplicate on issue #50 succeeds idempotently"
+assert_contains "$(cat "${STATE_DIR}/blocked_by_10.json")" '"number":50' "issue #50 recorded as blocker"
+
+MOCK_BLOCKED_BY_RACE_422=1 run_ctl link 10 blocked-by 150 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "idempotent HTTP 422 duplicate" "422 duplicate on issue #150 succeeds idempotently"
+assert_contains "$(cat "${STATE_DIR}/blocked_by_10.json")" '"number":150' "issue #150 recorded as blocker"
+
+rc=0
+MOCK_BLOCKED_BY_POST_500=1 run_ctl link 10 blocked-by 151 2>"${TMP_ROOT}/err" || rc=$?
+err_txt="$(cat "${TMP_ROOT}/err")"
+if (( rc == 0 )); then fail "HTTP 500 on POST blocked_by must fail"; exit 1; fi
+assert_contains "${err_txt}" "HTTP 500" "HTTP 500 error preserves real status"
+assert_not_contains "${err_txt}" "50 blocked-by" "HTTP 500 must NOT be misreported as 50-blocker cap"
+
+rc=0
+MOCK_BLOCKED_BY_RATE_LIMIT=1 run_ctl link 10 blocked-by 152 2>"${TMP_ROOT}/err" || rc=$?
+err_txt="$(cat "${TMP_ROOT}/err")"
+if (( rc == 0 )); then fail "API rate limit on POST blocked_by must fail"; exit 1; fi
+assert_contains "${err_txt}" "API rate limit exceeded" "rate limit error preserves real reason"
+assert_not_contains "${err_txt}" "50 blocked-by" "rate limit must NOT be misreported as 50-blocker cap"
+
+# 23b. Finding #2: GITHUB_TOKEN (403 on 'gh api user') works cleanly whenever CODEOWNERS defines an assignable owner
+reset_state
+commit_codeowners ".github/CODEOWNERS" "* @ci-owner\n"
+: > "${GH_LOG}"
+gt_epic="$(MOCK_API_USER_403=1 run_ctl create-super "feat: github token epic" "gt-epic" "CI token test" 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${gt_epic}" "create-super succeeds under GITHUB_TOKEN 403 when CODEOWNERS has assignable owner"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | api | user" "resolve_default_assignee skips gh api user when CODEOWNERS succeeds"
+
+: > "${GH_LOG}"
+gt_sub="$(MOCK_API_USER_403=1 run_ctl add-sub 10 P0 "feat: ci sub" "Sub work" 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${gt_sub}" "add-sub succeeds under GITHUB_TOKEN 403 when CODEOWNERS has assignable owner"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | api | user" "add-sub skips gh api user when CODEOWNERS succeeds"
+
+: > "${GH_LOG}"
+MOCK_API_USER_403=1 run_ctl assign-default 42 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${STATE_DIR}/assignees_42")" "ci-owner" "assign-default succeeds under GITHUB_TOKEN 403 with CODEOWNERS"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | api | user" "assign-default skips gh api user when CODEOWNERS succeeds"
+
+# Fallback log accuracy when CODEOWNER assignment drops and falls back to authenticated user @tester
+: > "${STATE_DIR}/assignees_43"
+MOCK_ASSIGN_DROP_USERS="ci-owner" run_ctl assign-default 43 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "Assigned #43 to @tester (authenticated gh user fallback" "assign-default fallback log names @tester, not dropped CODEOWNER"
+
+# 23c. Finding #3: API failure reading dependencies/blocked_by fails closed in start-sub, open-final-pr, complete-epic
+#      while remaining best-effort advisory in next.
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+# Advisory next still prints 11 and emits a warning
+next_adv="$(MOCK_BLOCKED_BY_GET_FAIL=1 run_ctl next 10 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${next_adv}" "next stays best-effort when blocked_by GET fails"
+assert_contains "$(cat "${TMP_ROOT}/err")" "Could not query blocked_by dependencies for #11" "next warns on blocked_by GET failure"
+
+# Strict start-sub fails closed!
+rc=0
+MOCK_BLOCKED_BY_GET_FAIL=1 run_ctl start-sub 10 11 "fail-closed-start" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "start-sub must fail closed on blocked_by GET error"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to query blocked_by dependencies for #11" "start-sub fails closed on blocked_by API error"
+
+# Strict open-final-pr & complete-epic fail closed when blocked_by GET fails!
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+rc=0
+MOCK_BLOCKED_BY_GET_FAIL=1 run_ctl open-final-pr 10 "feat: fail closed final (#10)" 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "open-final-pr must fail closed on blocked_by GET error"; exit 1; fi
+
+rc=0
+MOCK_BLOCKED_BY_GET_FAIL=1 run_ctl complete-epic 10 105 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "complete-epic must fail closed on blocked_by GET error"; exit 1; fi
+
+# 23d. Finding #4: Transient GET /issues/{num} failure refuses to overwrite an existing Issue Type!
+printf 'Bug' > "${STATE_DIR}/type_44"
+: > "${GH_LOG}"
+rc=0
+MOCK_GET_ISSUE_FAIL=1 run_ctl ensure-type 44 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "ensure-type must fail closed when GET /issues/{num} fails"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to read Issue Type for issue #44" "get_issue_type_name reports API read error"
+assert_eq "Bug" "$(cat "${STATE_DIR}/type_44")" "transient GET failure must NEVER overwrite existing Issue Type Bug"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | edit | 44" "transient GET failure makes zero type edits"
+
+# Second GET (metadata read for inference when type is null) fails -> also fails closed without writing!
+: > "${STATE_DIR}/type_45"
+: > "${GH_LOG}"
+rc=0
+MOCK_GET_ISSUE_FAIL_ON_SECOND=1 run_ctl ensure-type 45 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "ensure-type must fail closed when metadata GET fails"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "Failed to read issue #45 metadata" "verify_or_repair_issue_type reports metadata API read error"
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | edit | 45" "metadata GET failure makes zero type edits"
+
+# 23e. Finding #5: link-dev logs GraphQL mutation error on failure & usage documents --body-file <path|->
+: > "${GH_LOG}"
+MOCK_DEV_LINK_BATCH_FAIL_ONCE=1 run_ctl link-dev 11 301 302 2>"${TMP_ROOT}/err"
+assert_contains "$(cat "${TMP_ROOT}/err")" "mock GraphQL addCloseIssueReferences batch duplicate failure" "link-dev logs underlying GraphQL mutation error on failure"
+
+help_txt="$(run_ctl --help)"
+assert_contains "${help_txt}" "infer-type <super|sub> --title \"<title>\" [--body \"<body>\" | --body-file <path|->]" "usage documents --body-file <path|-> for infer-type"
+pass "verifier regressions: 422/#50/HTTP 500, GITHUB_TOKEN 403, fail-closed API reads, and link-dev error logging work cleanly"
 
 printf '\nAll %d test groups passed (%d failed).\n' "${PASS_COUNT}" "${FAIL_COUNT}"

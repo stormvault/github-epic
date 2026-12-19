@@ -10,6 +10,10 @@ REPO_NWO=""
 REPO_OWNER=""
 REPO_NAME=""
 GH_LOGIN=""
+DEFAULT_ASSIGNEE=""
+DEFAULT_ASSIGNEE_SOURCE=""
+CODEOWNERS_FOUND_PATH=""
+CODEOWNERS_CONTENT=""
 REPO_CAPS_LOADED="false"
 REPO_CAPS_TSV=""
 REPO_HAS_PLANNING_STATUSES="false"
@@ -58,10 +62,13 @@ Commands:
       Start date — never Target date) via GraphQL createIssueField.
 
   create-super "<title>" "<slug>" ["<body>"] [options]
-      Create super-issue (super-issue,epic-esque,wow), assign @me, set native
-      Type/Priority/Start date/Status, apply links, and push epic/<num>-<slug>.
+      Create super-issue (super-issue,epic-esque,wow), assign default CODEOWNER
+      (or authenticated gh user), infer/validate native Issue Type (never unset),
+      set Priority/Start date/Status, apply links, verify post-write assignee &
+      Issue Type, and create/link epic/<num>-<slug> in Development.
       Options:
-        --type Feature|Task|Bug                  (default: Feature)
+        --type <Name|auto>                       (default: auto, inferred from epic goal)
+        --no-require-issue-type                  (opt out only if repo has 0 enabled types)
         --priority-field Urgent|High|Medium|Low  (default: High)
         --status Todo|Backlog                    (default: Todo)
         --blocked-by <csv>
@@ -69,10 +76,13 @@ Commands:
         --relates-to <csv>
 
   add-sub <super_num> <P0..Pn> "<title>" ["<body>"] [options]
-      Create flat leaf sub-issue (sub-issue,issue,work,P<n>), link parent,
-      assign @me, set Type/Priority/Start date/Status, and apply links.
+      Create flat leaf sub-issue (sub-issue,issue,work,P<n>), link native parent,
+      immediately link #<super_num> blocked-by #<sub_num>, verify/repair default
+      assignee & Issue Type on both super and sub, set Priority/Start date/Status,
+      and apply links.
       Options:
-        --type Task|Bug|Feature                  (default: Task)
+        --type <Name|auto>                       (default: auto, inferred from description)
+        --no-require-issue-type                  (opt out only if repo has 0 enabled types)
         --priority-field Urgent|High|Medium|Low  (default: P0->Urgent/High, P1->High, P2->Medium, P3+->Low)
         --status Todo|Backlog                    (default: Todo)
         --blocked-by <csv>
@@ -83,33 +93,45 @@ Commands:
       Print next open sub-issue number by (P<n>, created_at, number) or NONE.
       Warns on stderr if head-of-queue has open blocked_by dependencies.
 
-  start-sub <super_num> <sub_num> <slug>
-      Verify FIFO head & zero open blockers, sync epic branch, cut/checkout
-      issue/<sub_num>-<slug>, assign @me, and set status to In progress.
+  start-sub <super_num> <sub_num> <slug> [--no-require-issue-type]
+      Verify FIFO head & zero open blockers, verify/repair #<super_num> blocked-by
+      #<sub_num>, sync epic branch, create/link issue/<sub_num>-<slug> in
+      Development (gh issue develop / createLinkedBranch), ensure default assignee
+      & Issue Type on super and sub, and set status to In progress.
 
-  open-leaf-pr <super_num> <sub_num> "<conventional_title>" ["<body>"] [--draft]
-      Validate branch & title, ensure Super-Issue/Implements refs, push branch,
-      create PR targeting epic branch with @me, link Development, set status.
+  open-leaf-pr <super_num> <sub_num> "<conventional_title>" ["<body>"] [--draft] [--no-require-issue-type]
+      Validate branch & title, verify/repair #<super_num> blocked-by #<sub_num>,
+      verify/repair assignee & Issue Type on super/sub/PR, verify/link branch in
+      Development, ensure Super-Issue/Implements refs, push branch, create PR
+      targeting epic branch, link PR in Development via addCloseIssueReferences,
+      and set status.
 
   complete-sub <super_num> <sub_num> <pr_num> [options]
-      Assign @me to PR, watch checks, ensure/verify Development link, merge PR,
-      optionally set Effort, transition sub-issue to Done, optionally record
-      compute-cost comment, and sync epic branch.
+      Ensure default assignee & Issue Type on super/sub/PR, verify/repair
+      #<super_num> blocked-by #<sub_num>, watch checks, ensure/verify Development
+      PR link (includeClosedPrs: true), merge PR, optionally set Effort,
+      transition sub-issue to Done, optionally record compute-cost comment, and
+      sync epic branch.
       Options:
         --effort High|Medium|Low
         --merge-method rebase|squash             (default: rebase)
         --compute-cost                           (enable opt-in cost comment)
         --cost-json <path|->                     (JSON telemetry file or stdin)
         --cost-text <str>                        (raw /stats telemetry text)
+        --no-require-issue-type                  (opt out only if repo has 0 enabled types)
 
-  open-final-pr <super_num> "<conventional_title>" ["<body>"] [--draft]
-      Verify next == NONE, validate title, ensure Super-Issue/Closes refs, push
-      epic branch, create PR targeting default branch with @me, link Development,
+  open-final-pr <super_num> "<conventional_title>" ["<body>"] [--draft] [--no-require-issue-type]
+      Verify next == NONE, run sync-super-blockers and verify zero open blockers
+      on #<super_num>, verify/repair assignee & Issue Type on super & PR, validate
+      title, ensure Super-Issue/Closes refs, push epic branch, create PR targeting
+      default branch, explicitly link PR in Development via addCloseIssueReferences,
       and transition super-issue to In review (unless --draft).
 
   complete-epic <super_num> <pr_num> [options]
-      Assign @me to PR, watch checks, ensure/verify Development link, merge PR,
-      optionally set Effort, transition super-issue to Done, optionally record
+      Verify next == NONE, run sync-super-blockers and verify zero open blockers
+      on #<super_num>, ensure default assignee & Issue Type on super & PR, watch
+      checks, ensure/verify Development PR link (includeClosedPrs: true), merge
+      PR, optionally set Effort, transition super-issue to Done, optionally record
       compute-cost comment, and sync default branch.
       Options:
         --effort High|Medium|Low
@@ -117,15 +139,22 @@ Commands:
         --compute-cost                           (enable opt-in cost comment)
         --cost-json <path|->                     (JSON telemetry file or stdin)
         --cost-text <str>                        (raw /stats telemetry text)
+        --no-require-issue-type                  (opt out only if repo has 0 enabled types)
 
 Atomic Helpers:
+  assign-default <num>
   assign-self <num>
-  set-type <issue_num> <Task|Bug|Feature>
+  infer-type <super|sub> --title "<title>" [--body "<body>" | --body-file <path|->]
+  ensure-type <issue_num> [--role super|sub] [--type <Name|auto>] [--no-require-issue-type]
+  set-type <issue_num> <Name> [--no-require-issue-type]
   set-status <issue_num> <Backlog|Todo|In progress|In review|Done|Not planned|Duplicate>
   set-field <issue_num> <field_name> <value>
   set-effort <issue_num> <High|Medium|Low>
+  sync-super-blockers <super_num>
   link <issue_num> <blocked-by|blocking|relates-to> <target_num>
-  link-dev <issue_num> <pr_num>
+  link-branch <issue_num> <branch_name> [base_ref] [--base <base_branch>] [--checkout]
+  link-branch <issue_num> --branch <b1> [--branch <b2> ...] [--base <base_branch>]
+  link-dev <issue_num> <pr_num> [<pr_num> ...]
   record-cost <issue_num> [--cost-json <path|->] [--cost-text <str>] [--source <auto|ccusage|otel|json|cmd|text>]
 
 Environment Variables:
@@ -194,9 +223,16 @@ validate_priority_label() {
 
 validate_issue_type_arg() {
   local val="$1"
+  if [[ -z "${val}" || "${val}" == *$'\n'* || "${val}" == *$'\r'* || "${val}" == *$'\t'* ]]; then
+    die "Invalid issue type '${val}'. Expected 'auto' or a non-empty enabled repository Issue Type name."
+  fi
+}
+
+validate_issue_role_arg() {
+  local val="$1"
   case "${val}" in
-    Feature|Task|Bug) ;;
-    *) die "Invalid issue type '${val}'. Expected one of: Feature, Task, Bug." ;;
+    super|sub) ;;
+    *) die "Invalid issue role '${val}'. Expected 'super' or 'sub'." ;;
   esac
 }
 
@@ -401,6 +437,156 @@ resolve_login() {
   fi
 }
 
+# Loads the highest-precedence CODEOWNERS file per GitHub rules:
+#   1. .github/CODEOWNERS
+#   2. CODEOWNERS
+#   3. docs/CODEOWNERS
+# Populates CODEOWNERS_FOUND_PATH and CODEOWNERS_CONTENT in the caller's shell.
+load_codeowners() {
+  CODEOWNERS_FOUND_PATH=""
+  CODEOWNERS_CONTENT=""
+  local repo_root="" rel_path="" abs_path=""
+  repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+
+  if [[ -n "${repo_root}" ]]; then
+    for rel_path in ".github/CODEOWNERS" "CODEOWNERS" "docs/CODEOWNERS"; do
+      abs_path="${repo_root}/${rel_path}"
+      if [[ -f "${abs_path}" && -r "${abs_path}" ]]; then
+        CODEOWNERS_FOUND_PATH="${rel_path}"
+        CODEOWNERS_CONTENT="$(cat "${abs_path}")"
+        return 0
+      fi
+    done
+    return 1
+  fi
+
+  # Outside a local Git checkout, fall back to GitHub Contents API in precedence order.
+  resolve_repo
+  local b64="" decoded=""
+  for rel_path in ".github/CODEOWNERS" "CODEOWNERS" "docs/CODEOWNERS"; do
+    b64="$(gh api "repos/${REPO_NWO}/contents/${rel_path}" --jq '.content // ""' 2>/dev/null || true)"
+    if [[ -n "${b64}" && "${b64}" != "null" ]]; then
+      if decoded="$(printf '%s' "${b64}" | tr -d '\n\r' | base64 -d 2>/dev/null)"; then
+        CODEOWNERS_FOUND_PATH="${rel_path}"
+        CODEOWNERS_CONTENT="${decoded}"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+# Reads CODEOWNERS text on stdin and prints ordered candidate individual GitHub
+# logins from the winning (last) '*' catch-all rule, skipping teams and emails.
+parse_default_codeowners() {
+  local line="" trimmed="" tok="" login="" login_lc="" seen="|"
+  local -a tokens=()
+  local -a winning_tokens=()
+  local user_re='^[A-Za-z0-9]([A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$'
+
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    [[ -n "${trimmed}" && "${trimmed}" != \#* ]] || continue
+
+    tokens=()
+    IFS=$' \t' read -r -a tokens <<< "${trimmed}"
+    if (( ${#tokens[@]} == 0 )) || [[ "${tokens[0]}" != "*" ]]; then
+      continue
+    fi
+
+    # Last '*' rule wins per GitHub CODEOWNERS semantics (a bare '*' clears defaults).
+    winning_tokens=()
+    local i=1
+    while (( i < ${#tokens[@]} )); do
+      tok="${tokens[i]}"
+      if [[ "${tok}" == \#* ]]; then
+        break
+      fi
+      if [[ "${tok}" == *#* ]]; then
+        tok="${tok%%#*}"
+        [[ -n "${tok}" ]] && winning_tokens+=("${tok}")
+        break
+      fi
+      winning_tokens+=("${tok}")
+      i=$(( i + 1 ))
+    done
+  done
+
+  for tok in "${winning_tokens[@]+"${winning_tokens[@]}"}"; do
+    # Only individual @username mentions are assignable on GitHub issues/PRs
+    # (org teams '@org/team' and email addresses cannot be assigned).
+    if [[ "${tok}" != @* || "${tok}" == */* ]]; then
+      continue
+    fi
+    login="${tok#@}"
+    if [[ ! "${login}" =~ ${user_re} ]]; then
+      continue
+    fi
+    login_lc="$(lowercase "${login}")"
+    if [[ "${seen}" == *"|${login_lc}|"* ]]; then
+      continue
+    fi
+    seen+="${login_lc}|"
+    printf '%s\n' "${login}"
+  done
+}
+
+is_user_assignable() {
+  local login="$1"
+  resolve_repo
+  gh api "repos/${REPO_NWO}/assignees/${login}" >/dev/null 2>&1
+}
+
+# Resolves the non-empty default assignee into DEFAULT_ASSIGNEE and
+# DEFAULT_ASSIGNEE_SOURCE: first assignable individual default CODEOWNER ('*'),
+# falling back to the authenticated gh user login.
+resolve_default_assignee() {
+  if [[ -n "${DEFAULT_ASSIGNEE}" ]]; then
+    return 0
+  fi
+  resolve_repo
+
+  local candidate=""
+  local -a candidates=()
+  local had_codeowners="false"
+  if load_codeowners; then
+    had_codeowners="true"
+    while IFS= read -r candidate; do
+      [[ -n "${candidate}" ]] || continue
+      candidates+=("${candidate}")
+    done < <(parse_default_codeowners <<< "${CODEOWNERS_CONTENT}")
+
+    for candidate in "${candidates[@]+"${candidates[@]}"}"; do
+      if is_user_assignable "${candidate}"; then
+        DEFAULT_ASSIGNEE="${candidate}"
+        DEFAULT_ASSIGNEE_SOURCE="default CODEOWNER from ${CODEOWNERS_FOUND_PATH}"
+        return 0
+      else
+        warn "Default CODEOWNER '@${candidate}' from '${CODEOWNERS_FOUND_PATH}' is not assignable in ${REPO_NWO}; trying next candidate."
+      fi
+    done
+  fi
+
+  # Defer 'gh api user' until CODEOWNERS lookup finds no assignable owner so
+  # GitHub App / GITHUB_TOKEN callers (where 'gh api user' returns 403) work
+  # cleanly whenever CODEOWNERS specifies an assignable default owner.
+  resolve_login
+  if [[ "${had_codeowners}" == "true" ]]; then
+    if (( ${#candidates[@]} == 0 )); then
+      info "No individual default CODEOWNER ('*') found in '${CODEOWNERS_FOUND_PATH}'; falling back to authenticated user @${GH_LOGIN}."
+    else
+      warn "No assignable default CODEOWNER found in '${CODEOWNERS_FOUND_PATH}'; falling back to authenticated user @${GH_LOGIN}."
+    fi
+  fi
+
+  DEFAULT_ASSIGNEE="${GH_LOGIN}"
+  DEFAULT_ASSIGNEE_SOURCE="authenticated gh user"
+  if [[ -z "${DEFAULT_ASSIGNEE}" ]]; then
+    die "Could not resolve a non-empty assignee from CODEOWNERS or authenticated gh user."
+  fi
+}
+
 default_branch() {
   resolve_repo
   local br=""
@@ -523,7 +709,7 @@ load_repo_capabilities() {
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     viewerCanSeeIssueFields
-    issueTypes(first: 20) { nodes { id name isEnabled } }
+    issueTypes(first: 100) { nodes { id name description isEnabled } }
     planningStatuses(first: 20) { nodes { id name category { key state stateReason } } }
     issueFields(first: 50) {
       nodes {
@@ -540,7 +726,7 @@ query($owner: String!, $name: String!) {
 .data.repository as $r
 | [
     "CAPS\t\($r.viewerCanSeeIssueFields // false)\t\(if $r.planningStatuses == null then "false" else "true" end)",
-    ($r.issueTypes.nodes[]? | select(.isEnabled == true) | "TYPE\t\(.id)\t\(.name)"),
+    ($r.issueTypes.nodes[]? | select(.isEnabled == true) | "TYPE\t\(if (.id // "") == "" then "-" else .id end)\t\((.name // "-") | gsub("[\t\r\n]"; " "))\t\(if ((.description // "") | gsub("[\t\r\n]"; " ")) == "" then "-" else ((.description // "") | gsub("[\t\r\n]"; " ")) end)"),
     ($r.planningStatuses.nodes[]? | "STATUS\t\(.id)\t\(.name)\t\(.category.key // "-")\t\(.category.state // "-")"),
     ($r.issueFields.nodes[]? |
       if .__typename == "IssueFieldSingleSelect" then
@@ -563,8 +749,8 @@ query($owner: String!, $name: String!) {
 
     # shellcheck disable=SC2016
     if partial="$(gh api graphql -f owner="${REPO_OWNER}" -f name="${REPO_NAME}" \
-      -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 20) { nodes { id name isEnabled } } } }' \
-      --jq '.data.repository.issueTypes.nodes[]? | select(.isEnabled == true) | "TYPE\t\(.id)\t\(.name)"' 2>/dev/null)"; then
+      -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { issueTypes(first: 100) { nodes { id name description isEnabled } } } }' \
+      --jq '.data.repository.issueTypes.nodes[]? | select(.isEnabled == true) | "TYPE\t\(if (.id // "") == "" then "-" else .id end)\t\((.name // "-") | gsub("[\t\r\n]"; " "))\t\(if ((.description // "") | gsub("[\t\r\n]"; " ")) == "" then "-" else ((.description // "") | gsub("[\t\r\n]"; " ")) end)"' 2>/dev/null)"; then
       [[ -n "${partial}" ]] && REPO_CAPS_TSV+="${partial}"$'\n'
     fi
 
@@ -585,6 +771,25 @@ query($owner: String!, $name: String!) {
       if [[ -n "${partial}" ]]; then
         REPO_CAPS_TSV+="${partial}"$'\n'
         REPO_CAN_SEE_ISSUE_FIELDS="true"
+      fi
+    fi
+  fi
+
+  # REST fallback for Issue Types when GraphQL returned none (older GHES or partial GraphQL outage).
+  local has_gql_types="false"
+  if [[ -n "${REPO_CAPS_TSV}" ]] && grep -q $'^TYPE\t' <<< "${REPO_CAPS_TSV}"; then
+    has_gql_types="true"
+  fi
+  if [[ "${has_gql_types}" == "false" ]]; then
+    local rest_types=""
+    # shellcheck disable=SC2016
+    if rest_types="$(gh api --paginate "repos/${REPO_NWO}/issue-types?per_page=100" \
+      --jq '.[] | select(.is_enabled == true) | "TYPE\t\(if (.node_id // "") != "" then .node_id elif (.id // "") != "" then (.id | tostring) else "-" end)\t\((.name // "-") | gsub("[\t\r\n]"; " "))\t\(if ((.description // "") | gsub("[\t\r\n]"; " ")) == "" then "-" else ((.description // "") | gsub("[\t\r\n]"; " ")) end)"' 2>/dev/null)"; then
+      if [[ -n "${rest_types}" ]]; then
+        if [[ -n "${REPO_CAPS_TSV}" && "${REPO_CAPS_TSV}" != *$'\n' ]]; then
+          REPO_CAPS_TSV+=$'\n'
+        fi
+        REPO_CAPS_TSV+="${rest_types}"$'\n'
       fi
     fi
   fi
@@ -631,7 +836,7 @@ log_repo_capabilities() {
   if (( ${#types[@]} > 0 )); then
     info "Repo Issue Types enabled: $(join_by ", " "${types[@]}")"
   else
-    warn "Repo Issue Types: none/unavailable on ${REPO_NWO} (will skip --type gracefully)."
+    warn "Repo Issue Types: none/unavailable on ${REPO_NWO}. Enable Issue Types in GitHub UI (Settings -> Planning -> Issue types); issue creation and lifecycle checks require an enabled Issue Type unless --no-require-issue-type is passed."
   fi
 
   if [[ "${REPO_HAS_PLANNING_STATUSES}" == "true" ]] && (( ${#statuses[@]} > 0 )); then
@@ -647,22 +852,489 @@ log_repo_capabilities() {
   fi
 }
 
-find_issue_type_name() {
+has_enabled_issue_types() {
+  load_repo_capabilities
+  [[ -n "${REPO_CAPS_TSV}" ]] && grep -q $'^TYPE\t' <<< "${REPO_CAPS_TSV}"
+}
+
+enabled_issue_types_csv() {
+  load_repo_capabilities
+  local -a names=()
+  local tag="" _="" name=""
+  if [[ -n "${REPO_CAPS_TSV}" ]]; then
+    while IFS=$'\t' read -r tag _ name _; do
+      if [[ "${tag}" == "TYPE" && -n "${name}" && "${name}" != "-" ]]; then
+        names+=("${name}")
+      fi
+    done <<< "${REPO_CAPS_TSV}"
+  fi
+  join_by ", " "${names[@]+"${names[@]}"}"
+}
+
+die_no_enabled_issue_types() {
+  resolve_repo
+  die "Repository '${REPO_NWO}' has zero enabled GitHub Issue Types. Enable Issue Types in GitHub UI (Settings -> Planning -> Issue types) before running @github-epic, or pass --no-require-issue-type to opt out."
+}
+
+find_issue_type_row() {
   local wanted_lc=""
   wanted_lc="$(lowercase "$1")"
   load_repo_capabilities
   [[ -n "${REPO_CAPS_TSV}" ]] || return 1
 
-  local tag="" _="" name=""
-  while IFS=$'\t' read -r tag _ name _; do
-    if [[ "${tag}" == "TYPE" ]]; then
+  local tag="" tid="" name="" desc=""
+  while IFS=$'\t' read -r tag tid name desc; do
+    if [[ "${tag}" == "TYPE" && -n "${name}" && "${name}" != "-" ]]; then
       if [[ "$(lowercase "${name}")" == "${wanted_lc}" ]]; then
-        printf '%s\n' "${name}"
+        printf '%s\t%s\t%s\n' "${tid}" "${name}" "${desc}"
         return 0
       fi
     fi
   done <<< "${REPO_CAPS_TSV}"
   return 1
+}
+
+find_issue_type_name() {
+  local row="" tid="" name="" desc=""
+  if row="$(find_issue_type_row "$1")"; then
+    IFS=$'\t' read -r tid name desc <<< "${row}"
+    : "${tid}" "${desc}"
+    printf '%s\n' "${name}"
+    return 0
+  fi
+  return 1
+}
+
+find_issue_type_exact() {
+  local wanted="$1"
+  load_repo_capabilities
+  [[ -n "${REPO_CAPS_TSV}" ]] || return 1
+
+  local tag="" _="" name=""
+  while IFS=$'\t' read -r tag _ name _; do
+    if [[ "${tag}" == "TYPE" && "${name}" == "${wanted}" ]]; then
+      printf '%s\n' "${name}"
+      return 0
+    fi
+  done <<< "${REPO_CAPS_TSV}"
+  return 1
+}
+
+normalize_words_padded() {
+  local s=""
+  s="$(lowercase "$1" | tr -cs 'a-z0-9' ' ')"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  if [[ -n "${s}" ]]; then
+    printf ' %s ' "${s}"
+  else
+    printf ' '
+  fi
+}
+
+strip_issue_boilerplate() {
+  local raw="$1"
+  local line="" out=""
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    if [[ "${line}" =~ ^[[:space:]]*Super-Issue:[[:space:]]*#[0-9]+[[:space:]]*$ ]]; then
+      continue
+    fi
+    if [[ "${line}" == "Super-issue tracking branch-isolated priority-FIFO implementation." ]]; then
+      continue
+    fi
+    if [[ -n "${out}" ]]; then
+      out+=$'\n'"${line}"
+    else
+      out="${line}"
+    fi
+  done <<< "${raw}"
+  printf '%s' "${out}"
+}
+
+is_type_stopword() {
+  case "$1" in
+    a|an|the|and|or|for|of|to|in|on|is|are|be|been|being|with|this|that|these|those|from|by|as|at|it|its|into|about|all|any|can|will|has|have|had|not|no|but|use|used|using|issue|issues|type|types|work|item|items|track|tracking|related|general|specific|piece|request|idea|unexpected|problem|behavior|new|code|change|changes|update|updates|based|more|than|when|where|which|what|who|how|also|other|only|some|such|each|your|our|their)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+padded_has_word_or_stem() {
+  local padded="$1"
+  local tok="$2"
+  [[ "${padded}" == *" ${tok} "* ]] && return 0
+  if (( ${#tok} >= 4 )); then
+    if [[ "${padded}" == *" ${tok}s "* || "${padded}" == *" ${tok}es "* || "${padded}" == *" ${tok}ed "* || "${padded}" == *" ${tok}ing "* ]]; then
+      return 0
+    fi
+    if [[ "${tok}" == *ies ]] && (( ${#tok} >= 6 )); then
+      local sing="${tok%ies}y"
+      [[ "${padded}" == *" ${sing} "* ]] && return 0
+    elif [[ "${tok}" == *es ]] && (( ${#tok} >= 5 )); then
+      local sing="${tok%es}"
+      [[ "${padded}" == *" ${sing} "* ]] && return 0
+    elif [[ "${tok}" == *s ]] && (( ${#tok} >= 4 )); then
+      local sing="${tok%s}"
+      [[ "${padded}" == *" ${sing} "* ]] && return 0
+    elif [[ "${tok}" == *ing ]] && (( ${#tok} >= 6 )); then
+      local base="${tok%ing}"
+      [[ "${padded}" == *" ${base} "* || "${padded}" == *" ${base}e "* ]] && return 0
+    fi
+  fi
+  return 1
+}
+
+issue_type_tie_rank() {
+  local role="$1"
+  local tname_lc="$2"
+  if [[ "${role}" == "super" ]]; then
+    case "${tname_lc}" in
+      feature) printf '100\n' ;;
+      epic) printf '90\n' ;;
+      enhancement) printf '85\n' ;;
+      story) printf '80\n' ;;
+      task) printf '70\n' ;;
+      bug) printf '60\n' ;;
+      defect) printf '55\n' ;;
+      chore) printf '50\n' ;;
+      *) printf '40\n' ;;
+    esac
+  else
+    case "${tname_lc}" in
+      task) printf '100\n' ;;
+      chore) printf '90\n' ;;
+      feature) printf '80\n' ;;
+      story) printf '75\n' ;;
+      bug) printf '70\n' ;;
+      defect) printf '65\n' ;;
+      *) printf '40\n' ;;
+    esac
+  fi
+}
+
+# Deterministically classifies an issue into one of the repository's enabled
+# GitHub Issue Types based on Conventional Commit prefix, weighted keyword
+# scoring on title + goal/description, and custom repo type name/description
+# matching. Prints the resolved canonical enabled type name to stdout, or
+# returns 1 if the repository has zero enabled Issue Types.
+infer_issue_type() {
+  local role="$1"
+  local title="$2"
+  local body="${3:-}"
+  validate_issue_role_arg "${role}"
+  load_repo_capabilities
+
+  local -a type_names=()
+  local -a type_names_lc=()
+  local -a type_descs=()
+  local has_bug="false" has_feature="false" has_task="false"
+
+  local tag="" tid="" tname="" tdesc="" tname_lc=""
+  if [[ -n "${REPO_CAPS_TSV}" ]]; then
+    while IFS=$'\t' read -r tag tid tname tdesc; do
+      : "${tid}"
+      if [[ "${tag}" == "TYPE" && -n "${tname}" && "${tname}" != "-" ]]; then
+        [[ "${tdesc}" == "-" ]] && tdesc=""
+        tname_lc="$(lowercase "${tname}")"
+        type_names+=("${tname}")
+        type_names_lc+=("${tname_lc}")
+        type_descs+=("${tdesc}")
+        case "${tname_lc}" in
+          bug) has_bug="true" ;;
+          feature) has_feature="true" ;;
+          task) has_task="true" ;;
+        esac
+      fi
+    done <<< "${REPO_CAPS_TSV}"
+  fi
+
+  local num_types="${#type_names[@]}"
+  if (( num_types == 0 )); then
+    return 1
+  fi
+  if (( num_types == 1 )); then
+    printf '%s\n' "${type_names[0]}"
+    return 0
+  fi
+
+  local title_lc="" clean_body="" title_pad="" body_pad=""
+  title_lc="$(lowercase "${title}")"
+  clean_body="$(strip_issue_boilerplate "${body}")"
+  title_pad="$(normalize_words_padded "${title}")"
+  body_pad="$(normalize_words_padded "${clean_body}")"
+
+  local cc_prefix=""
+  local cc_re='^([a-z][a-z0-9_-]*)(\([^)]+\))?!?:[[:space:]]'
+  if [[ "${title_lc}" =~ ${cc_re} ]]; then
+    cc_prefix="${BASH_REMATCH[1]}"
+  fi
+
+  local bug_score=0 feat_score=0 task_score=0
+  case "${cc_prefix}" in
+    fix|bug|bugfix|hotfix|revert)
+      bug_score=$(( bug_score + 10 ))
+      ;;
+    feat|feature)
+      feat_score=$(( feat_score + 10 ))
+      ;;
+    chore|refactor|docs|doc|test|tests|ci|build|style|deps|ops|infra|maintenance|task)
+      task_score=$(( task_score + 8 ))
+      ;;
+    perf)
+      feat_score=$(( feat_score + 5 ))
+      task_score=$(( task_score + 4 ))
+      ;;
+    sec|security)
+      bug_score=$(( bug_score + 5 ))
+      task_score=$(( task_score + 5 ))
+      ;;
+  esac
+
+  local kw=""
+  local -a bug_words=(
+    bug bugs fix fixes fixed fixing bugfix hotfix crash crashes crashing broken
+    exception panic regression defect failure failing fails fault flaky race
+    deadlock leak leaks oom timeout hang hangs corrupt corruption incorrect
+    wrong mismatch cve vulnerability vulnerabilities revert patch outage incident
+  )
+  for kw in "${bug_words[@]}"; do
+    if [[ "${title_pad}" == *" ${kw} "* ]]; then
+      bug_score=$(( bug_score + 3 ))
+    elif [[ "${body_pad}" == *" ${kw} "* ]]; then
+      bug_score=$(( bug_score + 2 ))
+    fi
+  done
+
+  local -a bug_phrases=(
+    "null pointer" "memory leak" "stack trace" "not working" "fails to"
+    "500 error" "404 error" "401 error" "403 error" "runtime error"
+    "syntax error" "type error" "race condition"
+  )
+  for kw in "${bug_phrases[@]}"; do
+    if [[ "${title_pad}" == *" ${kw} "* ]]; then
+      bug_score=$(( bug_score + 3 ))
+    elif [[ "${body_pad}" == *" ${kw} "* ]]; then
+      bug_score=$(( bug_score + 2 ))
+    fi
+  done
+
+  local -a feat_words=(
+    feat feature features implement implements implementing implementation
+    introduce introduces introducing capability capabilities enhancement
+    enhancements support supporting enable enabling endpoint endpoints command
+    subcommand ui ux dashboard widget integration plugin workflow wizard export
+    import oauth sso webhook api sdk launch deliver
+  )
+  for kw in "${feat_words[@]}"; do
+    if [[ "${title_pad}" == *" ${kw} "* ]]; then
+      feat_score=$(( feat_score + 3 ))
+    elif [[ "${body_pad}" == *" ${kw} "* ]]; then
+      feat_score=$(( feat_score + 2 ))
+    fi
+  done
+
+  local -a light_feat_words=(new add adds adding create creating build building)
+  for kw in "${light_feat_words[@]}"; do
+    if [[ "${title_pad}" == *" ${kw} "* || "${body_pad}" == *" ${kw} "* ]]; then
+      feat_score=$(( feat_score + 1 ))
+    fi
+  done
+
+  local -a task_words=(
+    task tasks chore chores refactor refactoring refactored cleanup clean docs
+    doc documentation readme guide guides test tests testing unittest coverage
+    lint linter shellcheck format formatting ci cd pipeline pipelines deps
+    dependency dependencies upgrade upgrades bump migrate migration migrating
+    infra infrastructure devops deploy deployment config configure configuration
+    setup bootstrap scaffold audit harden hardening maintenance maintain
+    housekeeping rename reorganize extract simplify deprecate remove prune
+    benchmark profile spike research investigate investigation document
+    documenting sync backfill verify verification
+  )
+  for kw in "${task_words[@]}"; do
+    if [[ "${title_pad}" == *" ${kw} "* ]]; then
+      task_score=$(( task_score + 3 ))
+    elif [[ "${body_pad}" == *" ${kw} "* ]]; then
+      task_score=$(( task_score + 2 ))
+    fi
+  done
+
+  local best_idx=0 best_score=-1 best_rank=-1
+  local i=0 s=0 rank=0
+  while (( i < num_types )); do
+    tname_lc="${type_names_lc[i]}"
+    tdesc="${type_descs[i]}"
+    s=0
+
+    case "${tname_lc}" in
+      bug)
+        s=$(( s + bug_score ))
+        ;;
+      feature)
+        s=$(( s + feat_score ))
+        ;;
+      task)
+        s=$(( s + task_score ))
+        ;;
+      *)
+        # Custom enabled repository Issue Type scoring: prefix + name + description.
+        if [[ -n "${cc_prefix}" ]]; then
+          if [[ "${cc_prefix}" == "${tname_lc}" ]]; then
+            s=$(( s + 14 ))
+          elif (( ${#cc_prefix} >= 3 )) && [[ "${tname_lc}" == "${cc_prefix}"* || "${cc_prefix}" == "${tname_lc}"* ]]; then
+            s=$(( s + 12 ))
+          else
+            case "${cc_prefix}" in
+              doc|docs)
+                case "${tname_lc}" in documentation|docs|doc) s=$(( s + 12 )) ;; esac
+                ;;
+              sec|security)
+                case "${tname_lc}" in security|sec|appsec|infosec) s=$(( s + 12 )) ;; esac
+                ;;
+              perf)
+                case "${tname_lc}" in performance|perf) s=$(( s + 12 )) ;; esac
+                ;;
+              infra|ops|ci|devops)
+                case "${tname_lc}" in infrastructure|infra|ops|operations|devops) s=$(( s + 12 )) ;; esac
+                ;;
+              test|tests|qa)
+                case "${tname_lc}" in testing|test|tests|qa) s=$(( s + 12 )) ;; esac
+                ;;
+            esac
+          fi
+        fi
+
+        local tname_norm="" matched_full="false"
+        tname_norm="$(normalize_words_padded "${tname_lc}")"
+        tname_norm="${tname_norm# }"
+        tname_norm="${tname_norm% }"
+        if [[ -n "${tname_norm}" ]]; then
+          if [[ "${title_pad}" == *" ${tname_norm} "* ]]; then
+            s=$(( s + 12 ))
+            matched_full="true"
+          elif [[ "${body_pad}" == *" ${tname_norm} "* ]]; then
+            s=$(( s + 8 ))
+            matched_full="true"
+          fi
+
+          local -a name_toks=()
+          local ntok=""
+          IFS=' ' read -r -a name_toks <<< "${tname_norm}"
+          for ntok in "${name_toks[@]+"${name_toks[@]}"}"; do
+            if (( ${#ntok} < 3 )) || is_type_stopword "${ntok}"; then
+              continue
+            fi
+            if [[ "${matched_full}" == "true" && "${ntok}" == "${tname_norm}" ]]; then
+              continue
+            fi
+            if padded_has_word_or_stem "${title_pad}" "${ntok}"; then
+              s=$(( s + 6 ))
+            elif padded_has_word_or_stem "${body_pad}" "${ntok}"; then
+              s=$(( s + 4 ))
+            fi
+          done
+        fi
+
+        if [[ -n "${tdesc}" ]]; then
+          local tdesc_norm="" dtok="" seen_dtoks="|" desc_bonus=0
+          local -a desc_toks=()
+          tdesc_norm="$(normalize_words_padded "${tdesc}")"
+          tdesc_norm="${tdesc_norm# }"
+          tdesc_norm="${tdesc_norm% }"
+          if [[ -n "${tdesc_norm}" ]]; then
+            IFS=' ' read -r -a desc_toks <<< "${tdesc_norm}"
+            for dtok in "${desc_toks[@]+"${desc_toks[@]}"}"; do
+              if (( ${#dtok} < 3 )) || is_type_stopword "${dtok}"; then
+                continue
+              fi
+              if [[ "${seen_dtoks}" == *"|${dtok}|"* ]]; then
+                continue
+              fi
+              seen_dtoks+="${dtok}|"
+              if padded_has_word_or_stem "${title_pad}" "${dtok}"; then
+                desc_bonus=$(( desc_bonus + 3 ))
+              elif padded_has_word_or_stem "${body_pad}" "${dtok}"; then
+                desc_bonus=$(( desc_bonus + 2 ))
+              fi
+              if (( desc_bonus >= 10 )); then
+                desc_bonus=10
+                break
+              fi
+            done
+          fi
+          s=$(( s + desc_bonus ))
+        fi
+
+        # Synonym fallback when repository replaced canonical Bug/Feature/Task with custom types.
+        if [[ "${has_bug}" == "false" ]]; then
+          case "${tname_lc}" in
+            defect|incident|bugfix|regression|problem) s=$(( s + bug_score )) ;;
+          esac
+        fi
+        if [[ "${has_feature}" == "false" ]]; then
+          case "${tname_lc}" in
+            story|enhancement|epic|capability|proposal|rfc|initiative) s=$(( s + feat_score )) ;;
+          esac
+        fi
+        if [[ "${has_task}" == "false" ]]; then
+          case "${tname_lc}" in
+            chore|maintenance|refactor|refactoring|techdebt|operations|ops|workitem|work) s=$(( s + task_score )) ;;
+          esac
+        fi
+        ;;
+    esac
+
+    rank="$(issue_type_tie_rank "${role}" "${tname_lc}")"
+    if (( s > best_score )) || { (( s == best_score )) && (( rank > best_rank )); }; then
+      best_score="${s}"
+      best_rank="${rank}"
+      best_idx="${i}"
+    fi
+    i=$(( i + 1 ))
+  done
+
+  printf '%s\n' "${type_names[best_idx]}"
+}
+
+resolve_requested_issue_type() {
+  local role="$1"
+  local requested_type="$2"
+  local title="$3"
+  local body="$4"
+  local require_issue_type="${5:-true}"
+
+  validate_issue_role_arg "${role}"
+  validate_issue_type_arg "${requested_type}"
+  resolve_repo
+  load_repo_capabilities
+
+  if ! has_enabled_issue_types; then
+    if [[ "${require_issue_type}" == "true" ]]; then
+      die_no_enabled_issue_types
+    fi
+    warn "Repository '${REPO_NWO}' has zero enabled GitHub Issue Types; continuing without --type due to --no-require-issue-type."
+    printf '\n'
+    return 0
+  fi
+
+  local resolved=""
+  if [[ "$(lowercase "${requested_type}")" == "auto" ]]; then
+    resolved="$(infer_issue_type "${role}" "${title}" "${body}")"
+    info "Inferred Issue Type '${resolved}' for ${role}-issue."
+    printf '%s\n' "${resolved}"
+    return 0
+  fi
+
+  if resolved="$(find_issue_type_name "${requested_type}")"; then
+    printf '%s\n' "${resolved}"
+    return 0
+  fi
+
+  die "Issue type '${requested_type}' is not enabled on ${REPO_NWO} (enabled Issue Types: $(enabled_issue_types_csv))."
 }
 
 find_planning_status_id() {
@@ -1406,25 +2078,234 @@ assign_self_impl() {
   validate_pos_int "${num}" "issue or PR number"
   resolve_repo
   resolve_login
-  gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
-    -f "assignees[]=${GH_LOGIN}" >/dev/null
-  info "Assigned #${num} to @${GH_LOGIN}."
+  local assigned=""
+  assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
+    -f "assignees[]=${GH_LOGIN}" \
+    --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+  if [[ -z "${assigned}" ]]; then
+    assigned="$(gh api "repos/${REPO_NWO}/issues/${num}" \
+      --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+  fi
+  if [[ -z "${assigned}" ]]; then
+    die "Failed to ensure non-empty assignee on #${num} for '@${GH_LOGIN}'."
+  fi
+  info "Assigned #${num} to @${GH_LOGIN} (assignees: ${assigned})."
+}
+
+assign_default_impl() {
+  local num="$1"
+  validate_pos_int "${num}" "issue or PR number"
+  resolve_repo
+  resolve_default_assignee
+
+  local assigned=""
+  local chosen_assignee="${DEFAULT_ASSIGNEE}"
+  local chosen_source="${DEFAULT_ASSIGNEE_SOURCE}"
+  assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
+    -f "assignees[]=${DEFAULT_ASSIGNEE}" \
+    --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+
+  if [[ -z "${assigned}" ]]; then
+    resolve_login
+    if [[ "${DEFAULT_ASSIGNEE}" != "${GH_LOGIN}" ]]; then
+      warn "Assigning default CODEOWNER '@${DEFAULT_ASSIGNEE}' to #${num} left assignees empty; falling back to authenticated user '@${GH_LOGIN}'."
+      chosen_assignee="${GH_LOGIN}"
+      chosen_source="authenticated gh user fallback"
+      assigned="$(gh api -X POST "repos/${REPO_NWO}/issues/${num}/assignees" \
+        -f "assignees[]=${GH_LOGIN}" \
+        --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+    fi
+  fi
+
+  if [[ -z "${assigned}" ]]; then
+    assigned="$(gh api "repos/${REPO_NWO}/issues/${num}" \
+      --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+  fi
+  if [[ -z "${assigned}" ]]; then
+    die "Failed to ensure non-empty assignee on #${num} (tried '@${DEFAULT_ASSIGNEE}' and '@${GH_LOGIN}')."
+  fi
+  info "Assigned #${num} to @${chosen_assignee} (${chosen_source}; assignees: ${assigned})."
+}
+
+verify_or_repair_assignee() {
+  local num="$1"
+  validate_pos_int "${num}" "issue or PR number"
+  resolve_repo
+  local current_assignees=""
+  current_assignees="$(gh api "repos/${REPO_NWO}/issues/${num}" \
+    --jq '[.assignees[]?.login] | join(",")' 2>/dev/null || true)"
+  if [[ -n "${current_assignees}" ]]; then
+    return 0
+  fi
+  warn "Resource #${num} has empty assignees after creation; enforcing default assignee."
+  assign_default_impl "${num}"
+}
+
+get_issue_type_name() {
+  local issue_num="$1"
+  resolve_repo
+  local tname="" rc=0
+  # shellcheck disable=SC2016
+  tname="$(gh api "repos/${REPO_NWO}/issues/${issue_num}" --jq '.type.name // ""' 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    die "Failed to read Issue Type for issue #${issue_num} from ${REPO_NWO}: ${tname}"
+  fi
+  if [[ -z "${tname}" || "${tname}" == "null" ]]; then
+    tname=""
+  fi
+  printf '%s\n' "${tname}"
+}
+
+apply_issue_type_with_fallback() {
+  local issue_num="$1"
+  local canonical_type="$2"
+  resolve_repo
+
+  local row="" type_id="" type_name="" type_desc=""
+  if ! row="$(find_issue_type_row "${canonical_type}")"; then
+    die "Issue type '${canonical_type}' is not enabled on ${REPO_NWO} (enabled Issue Types: $(enabled_issue_types_csv))."
+  fi
+  IFS=$'\t' read -r type_id type_name type_desc <<< "${row}"
+  : "${type_desc}"
+  [[ "${type_id}" == "-" ]] && type_id=""
+
+  local cur_type=""
+  if gh issue edit "${issue_num}" --type "${type_name}" >&2; then
+    cur_type="$(get_issue_type_name "${issue_num}")"
+    if [[ "${cur_type}" == "${type_name}" ]]; then
+      info "Set and verified issue #${issue_num} type: '${type_name}'."
+      return 0
+    fi
+    warn "'gh issue edit ${issue_num} --type \"${type_name}\"' did not persist Issue Type (read back: '${cur_type:-unset}'); retrying via REST PATCH."
+  else
+    warn "'gh issue edit ${issue_num} --type \"${type_name}\"' failed; retrying via REST PATCH."
+  fi
+
+  if gh api -X PATCH "repos/${REPO_NWO}/issues/${issue_num}" -f type="${type_name}" >/dev/null 2>&1; then
+    cur_type="$(get_issue_type_name "${issue_num}")"
+    if [[ "${cur_type}" == "${type_name}" ]]; then
+      info "Set and verified issue #${issue_num} type via REST PATCH: '${type_name}'."
+      return 0
+    fi
+    warn "REST PATCH did not persist Issue Type '${type_name}' on #${issue_num} (read back: '${cur_type:-unset}'); retrying via GraphQL updateIssueIssueType."
+  else
+    warn "REST PATCH failed to set Issue Type '${type_name}' on #${issue_num}; retrying via GraphQL updateIssueIssueType."
+  fi
+
+  if [[ -n "${type_id}" ]]; then
+    local issue_id=""
+    issue_id="$(get_issue_node_id "${issue_num}")"
+    # shellcheck disable=SC2016
+    if gh api graphql -f issueId="${issue_id}" -f issueTypeId="${type_id}" -f query='
+mutation($issueId: ID!, $issueTypeId: ID!) {
+  updateIssueIssueType(input: { issueId: $issueId, issueTypeId: $issueTypeId }) {
+    issue { id number issueType { id name } }
+  }
+}' >/dev/null 2>&1; then
+      cur_type="$(get_issue_type_name "${issue_num}")"
+      if [[ "${cur_type}" == "${type_name}" ]]; then
+        info "Set and verified issue #${issue_num} type via GraphQL updateIssueIssueType: '${type_name}'."
+        return 0
+      fi
+    fi
+  fi
+
+  die "Failed to set and verify GitHub Issue Type '${type_name}' on issue #${issue_num} (read back: '${cur_type:-unset}') after trying 'gh issue edit --type', REST PATCH, and GraphQL updateIssueIssueType. Verify push/write permissions and Settings -> Planning -> Issue types."
+}
+
+verify_or_repair_issue_type() {
+  local issue_num="$1"
+  local role="${2:-}"
+  local desired_type="${3:-}"
+  local require_issue_type="${4:-true}"
+  validate_pos_int "${issue_num}" "issue number"
+  if [[ -n "${role}" ]]; then
+    validate_issue_role_arg "${role}"
+  fi
+  resolve_repo
+  load_repo_capabilities
+
+  if ! has_enabled_issue_types; then
+    if [[ "${require_issue_type}" == "true" ]]; then
+      die_no_enabled_issue_types
+    fi
+    warn "Repository '${REPO_NWO}' has zero enabled GitHub Issue Types; skipping Issue Type check on #${issue_num} (--no-require-issue-type)."
+    return 0
+  fi
+
+  local cur_type=""
+  cur_type="$(get_issue_type_name "${issue_num}")"
+
+  if [[ -n "${desired_type}" && "$(lowercase "${desired_type}")" != "auto" ]]; then
+    local canonical_desired=""
+    if ! canonical_desired="$(find_issue_type_name "${desired_type}")"; then
+      die "Issue type '${desired_type}' is not enabled on ${REPO_NWO} (enabled Issue Types: $(enabled_issue_types_csv))."
+    fi
+    if [[ "${cur_type}" == "${canonical_desired}" ]]; then
+      info "Verified issue #${issue_num} type: '${cur_type}'."
+      return 0
+    fi
+    warn "Issue #${issue_num} has Issue Type '${cur_type:-unset}' (expected '${canonical_desired}'); repairing."
+    apply_issue_type_with_fallback "${issue_num}" "${canonical_desired}"
+    return 0
+  fi
+
+  if [[ -n "${cur_type}" ]] && find_issue_type_exact "${cur_type}" >/dev/null; then
+    info "Verified issue #${issue_num} type: '${cur_type}'."
+    return 0
+  fi
+
+  local iss_blob="" iss_meta="" iss_title="" iss_labels="" iss_body="" iss_rc=0
+  # shellcheck disable=SC2016
+  iss_blob="$(gh api "repos/${REPO_NWO}/issues/${issue_num}" \
+    --jq '"\(if ((.title // "") | gsub("[\t\r\n]"; " ")) == "" then "-" else ((.title // "") | gsub("[\t\r\n]"; " ")) end)\t\(if ([.labels[]?.name] | join(",")) == "" then "-" else ([.labels[]?.name] | join(",")) end)\n\(.body // "")"' 2>&1)" || iss_rc=$?
+  if (( iss_rc != 0 )); then
+    die "Failed to read issue #${issue_num} metadata from ${REPO_NWO} for Issue Type inference: ${iss_blob}"
+  fi
+  iss_meta="${iss_blob%%$'\n'*}"
+  if [[ "${iss_blob}" == *$'\n'* ]]; then
+    iss_body="${iss_blob#*$'\n'}"
+  fi
+  IFS=$'\t' read -r iss_title iss_labels <<< "${iss_meta}"
+  [[ "${iss_title}" == "-" ]] && iss_title=""
+  [[ "${iss_labels}" == "-" ]] && iss_labels=""
+
+  if [[ -z "${role}" ]]; then
+    if [[ ",${iss_labels}," == *",super-issue,"* ]]; then
+      role="super"
+    else
+      role="sub"
+    fi
+  fi
+
+  local inferred_type=""
+  inferred_type="$(infer_issue_type "${role}" "${iss_title}" "${iss_body}")"
+  warn "Issue #${issue_num} has unset/invalid Issue Type ('${cur_type:-unset}'); repairing to inferred type '${inferred_type}'."
+  apply_issue_type_with_fallback "${issue_num}" "${inferred_type}"
 }
 
 set_type_impl() {
   local issue_num="$1"
   local requested_type="$2"
+  local require_issue_type="${3:-true}"
   validate_pos_int "${issue_num}" "issue number"
   validate_issue_type_arg "${requested_type}"
   resolve_repo
+  load_repo_capabilities
+
+  if ! has_enabled_issue_types; then
+    if [[ "${require_issue_type}" == "true" ]]; then
+      die_no_enabled_issue_types
+    fi
+    warn "Repository '${REPO_NWO}' has zero enabled GitHub Issue Types; skipping set-type on #${issue_num} (--no-require-issue-type)."
+    return 0
+  fi
 
   local resolved=""
-  if resolved="$(find_issue_type_name "${requested_type}")"; then
-    gh issue edit "${issue_num}" --type "${resolved}" >&2
-    info "Set issue #${issue_num} type to '${resolved}'."
-  else
-    warn "Issue type '${requested_type}' is not enabled on ${REPO_NWO}; skipping."
+  if ! resolved="$(find_issue_type_name "${requested_type}")"; then
+    die "Issue type '${requested_type}' is not enabled on ${REPO_NWO} (enabled Issue Types: $(enabled_issue_types_csv))."
   fi
+  apply_issue_type_with_fallback "${issue_num}" "${resolved}"
 }
 
 apply_issue_status() {
@@ -1586,11 +2467,19 @@ set_effort_impl() {
 
 get_open_blockers() {
   local issue_num="$1"
+  local best_effort="${2:-false}"
   resolve_repo
-  local raw=""
+  local raw="" rc=0
   # shellcheck disable=SC2016
   raw="$(gh api --paginate "repos/${REPO_NWO}/issues/${issue_num}/dependencies/blocked_by?per_page=100" \
-    --jq '.[] | select(.state == "open") | "#\(.number)"' 2>/dev/null || true)"
+    --jq '.[] | select(.state == "open") | "#\(.number)"' 2>&1)" || rc=$?
+  if (( rc != 0 )); then
+    if [[ "${best_effort}" == "true" ]]; then
+      warn "Could not query blocked_by dependencies for #${issue_num}: ${raw}"
+      return 0
+    fi
+    die "Failed to query blocked_by dependencies for #${issue_num} in ${REPO_NWO}: ${raw}"
+  fi
   if [[ -z "${raw}" ]]; then
     return 0
   fi
@@ -1708,6 +2597,276 @@ precheck_new_sub_inversion() {
   fi
 }
 
+get_issue_db_id() {
+  local num="$1"
+  validate_pos_int "${num}" "issue number"
+  resolve_repo
+  local db_id=""
+  db_id="$(gh api "repos/${REPO_NWO}/issues/${num}" --jq '.id // ""')"
+  if [[ -z "${db_id}" || "${db_id}" == "null" || ! "${db_id}" =~ ^[1-9][0-9]*$ ]]; then
+    die "Could not resolve integer database ID for issue #${num} in ${REPO_NWO}."
+  fi
+  printf '%s\n' "${db_id}"
+}
+
+is_same_repo_url() {
+  local rurl="${1:-}"
+  if [[ -z "${rurl}" || "${rurl}" == "-" ]]; then
+    return 0
+  fi
+  local rurl_lc="" nwo_lc=""
+  rurl_lc="$(lowercase "${rurl}")"
+  nwo_lc="$(lowercase "${REPO_NWO}")"
+  [[ "${rurl_lc}" == *"/repos/${nwo_lc}" ]]
+}
+
+list_blocked_by_entries() {
+  local issue_num="$1"
+  resolve_repo
+  # Prints: number \t id \t state \t repository_url (with '-' sentinel for empty fields)
+  # shellcheck disable=SC2016
+  gh api --paginate "repos/${REPO_NWO}/issues/${issue_num}/dependencies/blocked_by?per_page=100" \
+    --jq '.[] | "\(if (.number // "") == "" then "-" else (.number | tostring) end)\t\(if (.id // "") == "" then "-" else (.id | tostring) end)\t\(if (.state // "") == "" then "-" else .state end)\t\(if (.repository_url // "") == "" then "-" else .repository_url end)"'
+}
+
+is_blocked_by_present() {
+  local blocked_num="$1"
+  local blocker_num="$2"
+  local rows="" row_num="" row_id="" row_state="" row_repo=""
+  rows="$(list_blocked_by_entries "${blocked_num}" 2>/dev/null || true)"
+  [[ -n "${rows}" ]] || return 1
+  while IFS=$'\t' read -r row_num row_id row_state row_repo; do
+    : "${row_id}" "${row_state}"
+    if [[ "${row_num}" == "${blocker_num}" ]] && is_same_repo_url "${row_repo}"; then
+      return 0
+    fi
+  done <<< "${rows}"
+  return 1
+}
+
+is_blocked_by_cap_error() {
+  local blocked_num="$1"
+  local post_out="$2"
+  if grep -qiE '(422|unprocessable|validation failed)' <<< "${post_out}"; then
+    if grep -qiE '(blocked[_ -]?by|blocking|dependenc(y|ies)).*(limit|maximum|max|([^0-9]|^)50([^0-9]|$))|(limit|maximum|max)[[:space:]]+(of[[:space:]]+)?50([^0-9]|$)' <<< "${post_out}"; then
+      return 0
+    fi
+  fi
+  local rows="" count=0 row_num=""
+  rows="$(list_blocked_by_entries "${blocked_num}" 2>/dev/null || true)"
+  if [[ -n "${rows}" ]]; then
+    while IFS=$'\t' read -r row_num _; do
+      [[ -n "${row_num}" && "${row_num}" != "-" ]] && count=$(( count + 1 ))
+    done <<< "${rows}"
+  fi
+  (( count >= 50 ))
+}
+
+verify_zero_open_blockers() {
+  local issue_num="$1"
+  local action_desc="${2:-proceed}"
+  resolve_repo
+  local open_blockers=""
+  open_blockers="$(get_open_blockers "${issue_num}" "false")"
+  if [[ -n "${open_blockers}" ]]; then
+    die "Cannot ${action_desc} for #${issue_num}: open blocked-by dependencies remain: ${open_blockers}."
+  fi
+}
+
+# Idempotently links #<blocked_num> blocked-by #<blocker_num> via REST
+# POST /repos/{owner}/{repo}/issues/{blocked_num}/dependencies/blocked_by using
+# integer database ID (-F issue_id=...), pre-checking GET .../dependencies/blocked_by
+# for idempotency, treating duplicate HTTP 422 safely only after verifying presence,
+# and failing loudly if the 50-blocker platform limit is hit.
+add_blocked_by_dependency() {
+  local blocked_num="$1"
+  local blocker_num="$2"
+  local blocker_db_id="${3:-}"
+  validate_pos_int "${blocked_num}" "blocked issue number"
+  validate_pos_int "${blocker_num}" "blocker issue number"
+  if [[ "${blocked_num}" == "${blocker_num}" ]]; then
+    die "Cannot link issue #${blocked_num} blocked-by itself."
+  fi
+  resolve_repo
+
+  local existing_rows="" total_count=0 already_present="false"
+  local row_num="" row_id="" row_state="" row_repo=""
+  existing_rows="$(list_blocked_by_entries "${blocked_num}")"
+  if [[ -n "${existing_rows}" ]]; then
+    while IFS=$'\t' read -r row_num row_id row_state row_repo; do
+      [[ -n "${row_num}" && "${row_num}" != "-" ]] || continue
+      : "${row_id}" "${row_state}"
+      total_count=$(( total_count + 1 ))
+      if [[ "${row_num}" == "${blocker_num}" ]] && is_same_repo_url "${row_repo}"; then
+        already_present="true"
+      fi
+    done <<< "${existing_rows}"
+  fi
+
+  if [[ "${already_present}" == "true" ]]; then
+    info "Verified #${blocked_num} is already blocked-by #${blocker_num}."
+    return 0
+  fi
+
+  if (( total_count >= 50 )); then
+    die "Cannot link #${blocked_num} blocked-by #${blocker_num}: issue #${blocked_num} already has ${total_count} blocked-by dependencies (GitHub platform limit is 50 blocked_by links per issue). Split the epic into smaller super-issues (<=50 sub-issues each)."
+  fi
+
+  if [[ -z "${blocker_db_id}" || "${blocker_db_id}" == "0" || "${blocker_db_id}" == "-" ]]; then
+    blocker_db_id="$(get_issue_db_id "${blocker_num}")"
+  fi
+  validate_pos_int "${blocker_db_id}" "blocker database issue ID"
+
+  local post_out="" post_rc=0
+  post_out="$(gh api -X POST "repos/${REPO_NWO}/issues/${blocked_num}/dependencies/blocked_by" \
+    -F issue_id="${blocker_db_id}" 2>&1)" || post_rc=$?
+
+  if (( post_rc != 0 )); then
+    if grep -qiE '422|unprocessable|already|duplicate' <<< "${post_out}"; then
+      if is_blocked_by_present "${blocked_num}" "${blocker_num}"; then
+        info "Confirmed #${blocked_num} is blocked-by #${blocker_num} (idempotent HTTP 422 duplicate)."
+        return 0
+      fi
+    fi
+    if is_blocked_by_cap_error "${blocked_num}" "${post_out}"; then
+      die "Failed to link #${blocked_num} blocked-by #${blocker_num}: GitHub's 50 blocked-by dependencies platform limit was exceeded (${post_out})."
+    fi
+    die "Failed to link #${blocked_num} blocked-by #${blocker_num} (issue_id=${blocker_db_id}): ${post_out}"
+  fi
+
+  if ! is_blocked_by_present "${blocked_num}" "${blocker_num}"; then
+    die "Verification failed after linking #${blocked_num} blocked-by #${blocker_num}: #${blocker_num} did not appear in GET repos/${REPO_NWO}/issues/${blocked_num}/dependencies/blocked_by."
+  fi
+  info "Linked and verified #${blocked_num} blocked-by #${blocker_num}."
+}
+
+sync_super_blockers_impl() {
+  local super_num="$1"
+  validate_pos_int "${super_num}" "super-issue number"
+  resolve_repo
+
+  local sub_rows=""
+  # shellcheck disable=SC2016
+  sub_rows="$(gh api --paginate "repos/${REPO_NWO}/issues/${super_num}/sub_issues?per_page=100" \
+    --jq '.[] | "\(if (.number // "") == "" then "-" else (.number | tostring) end)\t\(if (.id // "") == "" then "-" else (.id | tostring) end)\t\(if (.state // "") == "" then "-" else .state end)\t\(if (.repository_url // "") == "" then "-" else .repository_url end)"')"
+
+  local -a sub_nums=()
+  local -a sub_ids=()
+  local seen_subs="|"
+  local row_num="" row_id="" row_state="" row_repo=""
+  if [[ -n "${sub_rows}" ]]; then
+    while IFS=$'\t' read -r row_num row_id row_state row_repo; do
+      [[ -n "${row_num}" && "${row_num}" != "-" ]] || continue
+      : "${row_state}"
+      if ! is_same_repo_url "${row_repo}"; then
+        info "Skipping cross-repo sub-issue #${row_num} (${row_repo}) during sync-super-blockers on #${super_num}."
+        continue
+      fi
+      if [[ "${seen_subs}" == *"|${row_num}|"* ]]; then
+        continue
+      fi
+      seen_subs+="${row_num}|"
+      sub_nums+=("${row_num}")
+      sub_ids+=("${row_id}")
+    done <<< "${sub_rows}"
+  fi
+
+  local sub_count="${#sub_nums[@]}"
+  if (( sub_count == 0 )); then
+    die "Super-issue #${super_num} has 0 same-repo sub-issues; a super-issue must be blocked-by its sub-issue(s)."
+  fi
+  if (( sub_count > 50 )); then
+    die "Super-issue #${super_num} has ${sub_count} same-repo sub-issues, exceeding GitHub's 50 blocked-by dependencies limit per issue. Split the epic into smaller super-issues (<=50 sub-issues each)."
+  fi
+
+  local existing_rows="" existing_total=0 existing_same_repo="|"
+  existing_rows="$(list_blocked_by_entries "${super_num}")"
+  if [[ -n "${existing_rows}" ]]; then
+    while IFS=$'\t' read -r row_num row_id row_state row_repo; do
+      [[ -n "${row_num}" && "${row_num}" != "-" ]] || continue
+      : "${row_id}" "${row_state}"
+      existing_total=$(( existing_total + 1 ))
+      if is_same_repo_url "${row_repo}"; then
+        existing_same_repo+="${row_num}|"
+      fi
+    done <<< "${existing_rows}"
+  fi
+
+  local -a missing_nums=()
+  local -a missing_ids=()
+  local i=0
+  while (( i < sub_count )); do
+    if [[ "${existing_same_repo}" != *"|${sub_nums[i]}|"* ]]; then
+      missing_nums+=("${sub_nums[i]}")
+      missing_ids+=("${sub_ids[i]}")
+    fi
+    i=$(( i + 1 ))
+  done
+
+  local missing_count="${#missing_nums[@]}"
+  if (( existing_total + missing_count > 50 )); then
+    die "Cannot sync blockers for super-issue #${super_num}: existing blockers (${existing_total}) + missing sub-issues (${missing_count}) = $(( existing_total + missing_count )), exceeding GitHub's 50 blocked-by dependencies platform limit."
+  fi
+
+  local m_idx=0 m_num="" m_id="" post_out="" post_rc=0
+  while (( m_idx < missing_count )); do
+    m_num="${missing_nums[m_idx]}"
+    m_id="${missing_ids[m_idx]}"
+    if [[ -z "${m_id}" || "${m_id}" == "0" || "${m_id}" == "-" ]]; then
+      m_id="$(get_issue_db_id "${m_num}")"
+    fi
+    validate_pos_int "${m_id}" "sub-issue #${m_num} database ID"
+
+    post_out=""
+    post_rc=0
+    post_out="$(gh api -X POST "repos/${REPO_NWO}/issues/${super_num}/dependencies/blocked_by" \
+      -F issue_id="${m_id}" 2>&1)" || post_rc=$?
+    if (( post_rc != 0 )); then
+      if grep -qiE '422|unprocessable|already|duplicate' <<< "${post_out}"; then
+        if is_blocked_by_present "${super_num}" "${m_num}"; then
+          info "Confirmed #${super_num} is blocked-by #${m_num} (idempotent HTTP 422 duplicate)."
+        elif is_blocked_by_cap_error "${super_num}" "${post_out}"; then
+          die "Failed to link #${super_num} blocked-by #${m_num}: GitHub's 50 blocked-by dependencies platform limit was exceeded (${post_out})."
+        else
+          die "Failed to link #${super_num} blocked-by #${m_num} (HTTP 422 and not present in blocked_by): ${post_out}"
+        fi
+      elif is_blocked_by_cap_error "${super_num}" "${post_out}"; then
+        die "Failed to link #${super_num} blocked-by #${m_num}: GitHub's 50 blocked-by dependencies platform limit was exceeded (${post_out})."
+      else
+        die "Failed to link #${super_num} blocked-by #${m_num} (issue_id=${m_id}): ${post_out}"
+      fi
+    fi
+    m_idx=$(( m_idx + 1 ))
+  done
+
+  # Final read-back verification across EVERY same-repo sub-issue.
+  local verified_rows="" verified_same_repo="|"
+  verified_rows="$(list_blocked_by_entries "${super_num}")"
+  if [[ -n "${verified_rows}" ]]; then
+    while IFS=$'\t' read -r row_num row_id row_state row_repo; do
+      [[ -n "${row_num}" && "${row_num}" != "-" ]] || continue
+      : "${row_id}" "${row_state}"
+      if is_same_repo_url "${row_repo}"; then
+        verified_same_repo+="${row_num}|"
+      fi
+    done <<< "${verified_rows}"
+  fi
+
+  local -a still_missing=()
+  local snum=""
+  for snum in "${sub_nums[@]}"; do
+    if [[ "${verified_same_repo}" != *"|${snum}|"* ]]; then
+      still_missing+=("#${snum}")
+    fi
+  done
+
+  if (( ${#still_missing[@]} > 0 )); then
+    die "Super-issue #${super_num} blocked-by verification failed; missing sub-issue blocker(s): $(join_by ", " "${still_missing[@]}")."
+  fi
+
+  info "Verified super-issue #${super_num} is blocked-by all ${sub_count} same-repo sub-issue(s) (repaired: ${missing_count})."
+}
+
 apply_link() {
   local issue_num="$1"
   local rel_type="$2"
@@ -1737,13 +2896,13 @@ apply_link() {
   case "${rel_lc}" in
     blocked-by)
       check_sibling_priority_inversion "${issue_num}" "${target_num}"
-      gh issue edit "${issue_num}" --add-blocked-by "${target_num}" >&2
+      add_blocked_by_dependency "${issue_num}" "${target_num}"
       info "Linked #${issue_num} blocked-by #${target_num}."
       ;;
     blocking)
       check_sibling_priority_inversion "${target_num}" "${issue_num}"
-      gh issue edit "${issue_num}" --add-blocking "${target_num}" >&2
-      info "Linked #${issue_num} blocking #${target_num}."
+      add_blocked_by_dependency "${target_num}" "${issue_num}"
+      info "Linked #${issue_num} blocking #${target_num} (#${target_num} blocked-by #${issue_num})."
       ;;
     relates-to)
       local issue_id="" related_id=""
@@ -1775,65 +2934,308 @@ apply_csv_links() {
   done
 }
 
-verify_dev_link_quiet() {
+verify_linked_branch_quiet() {
   local issue_num="$1"
-  local pr_num="$2"
+  local branch_name="$2"
   resolve_repo
-  local linked_nums=""
+  local linked_names=""
   # shellcheck disable=SC2016
-  linked_nums="$(gh api graphql -f owner="${REPO_OWNER}" -f name="${REPO_NAME}" -F num="${issue_num}" -f query='
+  linked_names="$(gh api graphql -f owner="${REPO_OWNER}" -f name="${REPO_NAME}" -F num="${issue_num}" -f query='
 query($owner: String!, $name: String!, $num: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $num) {
-      closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
-        nodes { id number state }
+      linkedBranches(first: 100) {
+        nodes {
+          id
+          ref { name }
+        }
+      }
+      closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
+        nodes {
+          id
+          number
+          state
+          headRefName
+        }
       }
     }
   }
-}' --jq '[.data.repository.issue.closedByPullRequestsReferences.nodes[]?.number] | map(tostring) | join(",")' 2>/dev/null || true)"
-  [[ ",${linked_nums}," == *",${pr_num},"* ]]
+}' --jq '([.data.repository.issue.linkedBranches.nodes[]?.ref?.name | select(. != null)] + [.data.repository.issue.closedByPullRequestsReferences.nodes[]?.headRefName | select(. != null)]) | unique | .[]' 2>/dev/null || true)"
+  if [[ -z "${linked_names}" ]]; then
+    return 1
+  fi
+  printf '%s\n' "${linked_names}" | grep -Fxq -- "${branch_name}"
+}
+
+verify_linked_branch() {
+  local issue_num="$1"
+  local branch_name="$2"
+  if ! verify_linked_branch_quiet "${issue_num}" "${branch_name}"; then
+    die "Development branch link check failed: branch '${branch_name}' is NOT linked to issue #${issue_num} in its Development setting (linkedBranches / closedByPullRequestsReferences)."
+  fi
+  info "Verified Development branch link: issue #${issue_num} <-> branch '${branch_name}'."
+}
+
+create_linked_branch_graphql() {
+  local issue_num="$1"
+  local base_branch="$2"
+  local branch_name="$3"
+  resolve_repo
+
+  local issue_id="" repo_and_oid="" repo_id="" base_oid="" created_name=""
+  issue_id="$(get_issue_node_id "${issue_num}")"
+
+  # Resolve repository node ID and remote base branch tip SHA in one GraphQL call.
+  # shellcheck disable=SC2016
+  repo_and_oid="$(gh api graphql \
+    -f owner="${REPO_OWNER}" \
+    -f name="${REPO_NAME}" \
+    -f refName="refs/heads/${base_branch}" \
+    -f query='
+query($owner: String!, $name: String!, $refName: String!) {
+  repository(owner: $owner, name: $name) {
+    id
+    ref(qualifiedName: $refName) {
+      target { oid }
+    }
+  }
+}' --jq '"\(.data.repository.id // "")\t\(.data.repository.ref.target.oid // "")"' 2>/dev/null || true)"
+
+  IFS=$'\t' read -r repo_id base_oid <<< "${repo_and_oid}"
+  if [[ -z "${repo_id}" || -z "${base_oid}" ]]; then
+    return 1
+  fi
+
+  # shellcheck disable=SC2016
+  created_name="$(gh api graphql \
+    -f issueId="${issue_id}" \
+    -f oid="${base_oid}" \
+    -f name="${branch_name}" \
+    -f repoId="${repo_id}" \
+    -f query='
+mutation($issueId: ID!, $oid: GitObjectID!, $name: String!, $repoId: ID!) {
+  createLinkedBranch(input: { issueId: $issueId, oid: $oid, name: $name, repositoryId: $repoId }) {
+    linkedBranch {
+      id
+      ref { name }
+    }
+  }
+}' --jq '.data.createLinkedBranch.linkedBranch.ref.name // ""' 2>/dev/null || true)"
+
+  [[ "${created_name}" == "${branch_name}" ]]
+}
+
+checkout_branch_tracking() {
+  local branch_name="$1"
+  local base_branch="$2"
+  local cur_br=""
+  cur_br="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [[ "${cur_br}" == "${branch_name}" ]]; then
+    return 0
+  fi
+
+  git fetch origin "+refs/heads/${branch_name}:refs/remotes/origin/${branch_name}" >&2 || true
+  if git show-ref --verify --quiet "refs/heads/${branch_name}"; then
+    git checkout "${branch_name}" >&2
+  elif git show-ref --verify --quiet "refs/remotes/origin/${branch_name}"; then
+    git checkout -b "${branch_name}" "origin/${branch_name}" >&2
+  else
+    git checkout -b "${branch_name}" "${base_branch}" >&2
+  fi
+}
+
+# Ensures branch_name is created and linked in issue_num's GitHub Development
+# setting via `gh issue develop` with GraphQL `createLinkedBranch` fallback,
+# and strictly verifies linkage (never silently falling back to an unlinked branch).
+ensure_linked_branch() {
+  local issue_num="$1"
+  local base_branch="$2"
+  local branch_name="$3"
+  local do_checkout="${4:-false}"
+  validate_pos_int "${issue_num}" "issue number"
+  [[ -n "${base_branch}" ]] || die "Base branch cannot be empty when linking branch for #${issue_num}."
+  [[ -n "${branch_name}" ]] || die "Branch name cannot be empty when linking branch for #${issue_num}."
+  resolve_repo
+
+  if verify_linked_branch_quiet "${issue_num}" "${branch_name}"; then
+    if [[ "${do_checkout}" == "true" ]]; then
+      checkout_branch_tracking "${branch_name}" "${base_branch}"
+    fi
+    info "Verified Development branch link: issue #${issue_num} <-> branch '${branch_name}'."
+    return 0
+  fi
+
+  # GitHub's createLinkedBranch / gh issue develop can ONLY create a new remote
+  # ref; diagnose pre-existing unlinked remote branches upfront to avoid stray
+  # git config gh-merge-base entries and provide actionable remediation.
+  if git ls-remote --exit-code --heads origin "${branch_name}" >/dev/null 2>&1; then
+    die "Failed to link branch '${branch_name}' to issue #${issue_num} in Development: remote branch 'origin/${branch_name}' already exists unlinked. GitHub's createLinkedBranch API cannot retroactively link an existing remote branch. Delete the unlinked remote branch (if no open PR uses it) and re-run 'start-sub'/'link-branch', OR once a PR exists for this branch link the PR directly via 'link-dev ${issue_num} <pr_num>'."
+  fi
+
+  local local_exists="false"
+  if git show-ref --verify --quiet "refs/heads/${branch_name}"; then
+    local_exists="true"
+    git fetch origin "+refs/heads/${base_branch}:refs/remotes/origin/${base_branch}" >/dev/null 2>&1 || true
+    if git show-ref --verify --quiet "refs/remotes/origin/${base_branch}"; then
+      if ! git merge-base --is-ancestor "refs/remotes/origin/${base_branch}" "refs/heads/${branch_name}" 2>/dev/null; then
+        warn "Local branch '${branch_name}' has diverged from 'origin/${base_branch}' (missing upstream commits on '${base_branch}'). Rebase '${branch_name}' onto 'origin/${base_branch}' before pushing so the linked remote branch can fast-forward cleanly."
+      fi
+    fi
+  fi
+
+  local -a dev_args=(
+    "${issue_num}"
+    --base "${base_branch}"
+    --name "${branch_name}"
+  )
+  if [[ "${do_checkout}" == "true" && "${local_exists}" == "false" ]]; then
+    dev_args+=(--checkout)
+  fi
+
+  if ! gh issue develop "${dev_args[@]}" >&2; then
+    warn "'gh issue develop' failed for #${issue_num} ('${branch_name}'); retrying via GraphQL createLinkedBranch."
+  fi
+
+  if ! verify_linked_branch_quiet "${issue_num}" "${branch_name}"; then
+    if ! create_linked_branch_graphql "${issue_num}" "${base_branch}" "${branch_name}"; then
+      warn "GraphQL createLinkedBranch did not link '${branch_name}' to #${issue_num}."
+    fi
+  fi
+
+  if ! verify_linked_branch_quiet "${issue_num}" "${branch_name}"; then
+    if git ls-remote --exit-code --heads origin "${branch_name}" >/dev/null 2>&1; then
+      die "Failed to link branch '${branch_name}' to issue #${issue_num} in Development: remote branch 'origin/${branch_name}' already exists unlinked. GitHub's createLinkedBranch API cannot retroactively link an existing remote branch. Delete the unlinked remote branch (if no open PR uses it) and re-run 'start-sub'/'link-branch', OR once a PR exists for this branch link the PR directly via 'link-dev ${issue_num} <pr_num>'."
+    fi
+    die "Failed to link branch '${branch_name}' to issue #${issue_num} in Development via both 'gh issue develop' and GraphQL 'createLinkedBranch'."
+  fi
+
+  if [[ "${do_checkout}" == "true" ]]; then
+    checkout_branch_tracking "${branch_name}" "${base_branch}"
+  fi
+
+  info "Verified Development branch link: issue #${issue_num} <-> branch '${branch_name}'."
+}
+
+get_linked_pr_numbers() {
+  local issue_num="$1"
+  resolve_repo
+  # shellcheck disable=SC2016
+  gh api graphql -f owner="${REPO_OWNER}" -f name="${REPO_NAME}" -F num="${issue_num}" -f query='
+query($owner: String!, $name: String!, $num: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $num) {
+      closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
+        nodes { id number state headRefName }
+      }
+    }
+  }
+}' --jq '[.data.repository.issue.closedByPullRequestsReferences.nodes[]?.number] | map(tostring) | join(",")' 2>/dev/null || true
+}
+
+verify_dev_links() {
+  local issue_num="$1"
+  shift
+  (( $# >= 1 )) || die "verify_dev_links requires at least one PR number."
+  local linked_nums=""
+  linked_nums="$(get_linked_pr_numbers "${issue_num}")"
+  local -a missing=()
+  local -a verified=()
+  local pr_num=""
+  for pr_num in "$@"; do
+    if [[ ",${linked_nums}," == *",${pr_num},"* ]]; then
+      verified+=("#${pr_num}")
+    else
+      missing+=("#${pr_num}")
+    fi
+  done
+  if (( ${#missing[@]} > 0 )); then
+    die "Development relationship check failed: PR(s) $(join_by ", " "${missing[@]}") NOT linked to issue #${issue_num} in closedByPullRequestsReferences(first: 100, includeClosedPrs: true)."
+  fi
+  info "Verified Development relationship: issue #${issue_num} <-> PR(s) $(join_by ", " "${verified[@]}")."
 }
 
 verify_dev_link() {
   local issue_num="$1"
   local pr_num="$2"
-  if ! verify_dev_link_quiet "${issue_num}" "${pr_num}"; then
-    die "Development relationship check failed: PR #${pr_num} is NOT linked to issue #${issue_num} in closedByPullRequestsReferences(includeClosedPrs: true)."
-  fi
-  info "Verified Development relationship: issue #${issue_num} <-> PR #${pr_num}."
+  verify_dev_links "${issue_num}" "${pr_num}"
 }
 
 link_dev_impl() {
+  (( $# >= 2 )) || usage_err "link-dev requires <issue_num> <pr_num> [<pr_num> ...]."
   local issue_num="$1"
-  local pr_num="$2"
+  shift
   validate_pos_int "${issue_num}" "issue number"
-  validate_pos_int "${pr_num}" "PR number"
+
+  local -a pr_nums=()
+  local seen_prs="|"
+  local arg=""
+  for arg in "$@"; do
+    validate_pos_int "${arg}" "PR number"
+    if [[ "${seen_prs}" != *"|${arg}|"* ]]; then
+      seen_prs+="${arg}|"
+      pr_nums+=("${arg}")
+    fi
+  done
+
+  if (( ${#pr_nums[@]} == 0 )); then
+    usage_err "link-dev requires at least one PR number."
+  fi
+  if (( ${#pr_nums[@]} > 10 )); then
+    die "Cannot link ${#pr_nums[@]} pull requests to issue #${issue_num}: GitHub limits manually linked PRs in Development to 10 per issue."
+  fi
+
   resolve_repo
 
-  local issue_id="" pr_id="" linked_nums=""
+  local issue_id="" pr_num="" pr_id=""
   issue_id="$(get_issue_node_id "${issue_num}")"
-  pr_id="$(get_pr_node_id "${pr_num}")"
 
+  local -a pr_ids=()
+  local -a gql_args=(-f "issueId=${issue_id}")
+  for pr_num in "${pr_nums[@]}"; do
+    pr_id="$(get_pr_node_id "${pr_num}")"
+    pr_ids+=("${pr_id}")
+    gql_args+=(-f "pullRequestIds[]=${pr_id}")
+  done
+
+  local mutation="" mut_out="" mut_rc=0
   # shellcheck disable=SC2016
-  if linked_nums="$(gh api graphql -f issueId="${issue_id}" -f prId="${pr_id}" -f query='
-mutation($issueId: ID!, $prId: ID!) {
-  addCloseIssueReferences(input: { issueId: $issueId, pullRequestIds: [$prId] }) {
+  mutation='
+mutation($issueId: ID!, $pullRequestIds: [ID!]!) {
+  addCloseIssueReferences(input: { issueId: $issueId, pullRequestIds: $pullRequestIds }) {
     issue {
       id number
-      closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
-        nodes { id number state }
+      closedByPullRequestsReferences(first: 100, includeClosedPrs: true) {
+        nodes { id number state headRefName }
       }
     }
   }
-}' --jq '[.data.addCloseIssueReferences.issue.closedByPullRequestsReferences.nodes[]?.number] | map(tostring) | join(",")' 2>/dev/null)"; then
-    if [[ ",${linked_nums}," == *",${pr_num},"* ]]; then
-      info "Linked PR #${pr_num} to issue #${issue_num} Development sidebar."
-      return 0
+}'
+
+  mut_out="$(gh api graphql "${gql_args[@]}" -f query="${mutation}" 2>&1)" || mut_rc=$?
+  if (( mut_rc != 0 )); then
+    warn "GraphQL addCloseIssueReferences failed for issue #${issue_num}: ${mut_out}"
+    if (( ${#pr_nums[@]} > 1 )); then
+      # Batch mutation can fail if a subset of PRs were already linked; retry any unlinked PRs individually.
+      local cur_linked="" idx=0 item_out="" item_rc=0
+      cur_linked="$(get_linked_pr_numbers "${issue_num}")"
+      while (( idx < ${#pr_nums[@]} )); do
+        pr_num="${pr_nums[idx]}"
+        if [[ ",${cur_linked}," != *",${pr_num},"* ]]; then
+          item_out=""
+          item_rc=0
+          item_out="$(gh api graphql -f "issueId=${issue_id}" -f "pullRequestIds[]=${pr_ids[idx]}" \
+            -f query="${mutation}" 2>&1)" || item_rc=$?
+          if (( item_rc != 0 )); then
+            warn "GraphQL addCloseIssueReferences failed for issue #${issue_num} <-> PR #${pr_num}: ${item_out}"
+          fi
+        fi
+        idx=$(( idx + 1 ))
+      done
     fi
   fi
 
-  # Fallback verification in case the reference was already attached (idempotent).
-  verify_dev_link "${issue_num}" "${pr_num}"
+  # Authoritative post-write verification against closedByPullRequestsReferences(first: 100, includeClosedPrs: true).
+  verify_dev_links "${issue_num}" "${pr_nums[@]}"
 }
 
 watch_pr_checks() {
@@ -2587,6 +3989,8 @@ cmd_preflight() {
   def_br="$(default_branch)"
   git checkout "${def_br}" >&2
   git pull --ff-only origin "${def_br}" >&2
+  resolve_default_assignee
+  info "Default assignee: @${DEFAULT_ASSIGNEE} (${DEFAULT_ASSIGNEE_SOURCE})"
   bootstrap_labels
   if [[ "${ensure_fields}" == "true" ]]; then
     ensure_native_issue_fields "best-effort"
@@ -2625,15 +4029,18 @@ cmd_create_super() {
   shift 2
 
   local default_body="Super-issue tracking branch-isolated priority-FIFO implementation."
+  local user_body=""
   local body="${default_body}"
   if (( $# > 0 )) && [[ "$1" != --* ]]; then
     if [[ -n "$1" ]]; then
+      user_body="$1"
       body="$1"
     fi
     shift
   fi
 
-  local issue_type="Feature"
+  local issue_type="auto"
+  local require_issue_type="true"
   local priority_field="High"
   local status="Todo"
   local blocked_by_csv=""
@@ -2646,6 +4053,10 @@ cmd_create_super() {
         (( $# >= 2 )) || usage_err "--type requires a value."
         issue_type="$2"
         shift 2
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
         ;;
       --priority-field)
         (( $# >= 2 )) || usage_err "--priority-field requires a value."
@@ -2696,24 +4107,27 @@ cmd_create_super() {
   git checkout "${def_br}" >&2
   git pull --ff-only origin "${def_br}" >&2
 
+  resolve_default_assignee
   load_repo_capabilities
+  local resolved_type=""
+  resolved_type="$(resolve_requested_issue_type "super" "${issue_type}" "${title}" "${user_body}" "${require_issue_type}")"
+
   local -a create_args=(
     --title "${title}"
     --label "super-issue,epic-esque,wow"
-    --assignee "@me"
+    --assignee "${DEFAULT_ASSIGNEE}"
     --body "${body}"
   )
-  local resolved_type=""
-  if resolved_type="$(find_issue_type_name "${issue_type}")"; then
+  if [[ -n "${resolved_type}" ]]; then
     create_args+=(--type "${resolved_type}")
-  else
-    warn "Issue type '${issue_type}' is not enabled on ${REPO_NWO}; creating without --type."
   fi
 
   local epic_url="" epic_num=""
   epic_url="$(gh issue create "${create_args[@]}")"
   epic_num="$(basename "${epic_url}")"
   validate_pos_int "${epic_num}" "created super-issue number"
+  verify_or_repair_assignee "${epic_num}"
+  verify_or_repair_issue_type "${epic_num}" "super" "${resolved_type}" "${require_issue_type}"
 
   local today_utc=""
   today_utc="$(date -u +%Y-%m-%d)"
@@ -2728,8 +4142,7 @@ cmd_create_super() {
   apply_issue_status "${epic_num}" "${status}" "false"
 
   local branch_name="epic/${epic_num}-${slug}"
-  git checkout -b "${branch_name}" "${def_br}" >&2
-  git push -u origin "${branch_name}" >&2
+  ensure_linked_branch "${epic_num}" "${def_br}" "${branch_name}" "true"
 
   printf '%s\n' "${epic_num}"
 }
@@ -2747,7 +4160,8 @@ cmd_add_sub() {
     shift
   fi
 
-  local issue_type="Task"
+  local issue_type="auto"
+  local require_issue_type="true"
   local priority_field=""
   local priority_explicit="false"
   local status="Todo"
@@ -2761,6 +4175,10 @@ cmd_add_sub() {
         (( $# >= 2 )) || usage_err "--type requires a value."
         issue_type="$2"
         shift 2
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
         ;;
       --priority-field)
         (( $# >= 2 )) || usage_err "--priority-field requires a value."
@@ -2854,13 +4272,28 @@ cmd_add_sub() {
     done
   fi
 
+  load_repo_capabilities
+  local resolved_type=""
+  resolved_type="$(resolve_requested_issue_type "sub" "${issue_type}" "${title}" "${body}" "${require_issue_type}")"
+
+  # Fail BEFORE creating a sub-issue if the super-issue already reached GitHub's 50 blocked-by limit.
+  local super_blocker_rows="" super_blocker_count=0 row_num=""
+  super_blocker_rows="$(list_blocked_by_entries "${super_num}")"
+  if [[ -n "${super_blocker_rows}" ]]; then
+    while IFS=$'\t' read -r row_num _; do
+      [[ -n "${row_num}" && "${row_num}" != "-" ]] && super_blocker_count=$(( super_blocker_count + 1 ))
+    done <<< "${super_blocker_rows}"
+  fi
+  if (( super_blocker_count >= 50 )); then
+    die "Cannot add sub-issue to super-issue #${super_num}: #${super_num} already has ${super_blocker_count} blocked-by dependencies (GitHub platform limit is 50 blocked_by links per issue). Split the epic into smaller super-issues (<=50 sub-issues each)."
+  fi
+
   # Ensure dynamic P<n> label exists ONLY for n > 2 (never overwrite canonical P0-P2 colors/descriptions).
   if (( p_rank > 2 )); then
     gh label create "${priority_lbl}" --color "1D76DB" \
       --description "Priority tier ${priority_lbl}" --force >/dev/null
   fi
 
-  load_repo_capabilities
   if [[ "${priority_explicit}" == "false" && "${priority_field}" == "Urgent" ]]; then
     if find_issue_field "Priority" >/dev/null && ! find_issue_field_option "Priority" "Urgent" >/dev/null; then
       if find_issue_field_option "Priority" "High" >/dev/null; then
@@ -2870,32 +4303,44 @@ cmd_add_sub() {
     fi
   fi
 
+  # Ensure parent super-issue remains assigned and typed before adding sub-issues.
+  verify_or_repair_assignee "${super_num}"
+  verify_or_repair_issue_type "${super_num}" "super" "" "${require_issue_type}"
+
   local full_body="Super-Issue: #${super_num}"
   if [[ -n "${body}" ]]; then
     full_body+=$'\n\n'"${body}"
   fi
 
+  resolve_default_assignee
   local -a create_args=(
     --title "${title}"
     --label "sub-issue,issue,work,${priority_lbl}"
-    --assignee "@me"
+    --assignee "${DEFAULT_ASSIGNEE}"
     --body "${full_body}"
   )
-  local resolved_type=""
-  if resolved_type="$(find_issue_type_name "${issue_type}")"; then
+  if [[ -n "${resolved_type}" ]]; then
     create_args+=(--type "${resolved_type}")
-  else
-    warn "Issue type '${issue_type}' is not enabled on ${REPO_NWO}; creating without --type."
   fi
 
-  local sub_url="" sub_num="" sub_id=""
+  local sub_url="" sub_num="" sub_meta="" sub_id="" sub_assignees=""
   sub_url="$(gh issue create "${create_args[@]}")"
   sub_num="$(basename "${sub_url}")"
   validate_pos_int "${sub_num}" "created sub-issue number"
 
-  sub_id="$(gh api "repos/${REPO_NWO}/issues/${sub_num}" --jq '.id')"
+  sub_meta="$(gh api "repos/${REPO_NWO}/issues/${sub_num}" --jq '"\(.id)\t\([.assignees[]?.login] | join(","))"')"
+  IFS=$'\t' read -r sub_id sub_assignees <<< "${sub_meta}"
+  if [[ -z "${sub_assignees}" ]]; then
+    warn "Sub-issue #${sub_num} has empty assignees after creation; enforcing default assignee."
+    assign_default_impl "${sub_num}"
+  fi
+
+  # Attach sub-issue to native parent AND immediately mark super-issue blocked-by sub-issue.
   gh api --method POST "repos/${REPO_NWO}/issues/${super_num}/sub_issues" \
     -F sub_issue_id="${sub_id}" >/dev/null
+  add_blocked_by_dependency "${super_num}" "${sub_num}" "${sub_id}"
+
+  verify_or_repair_issue_type "${sub_num}" "sub" "${resolved_type}" "${require_issue_type}"
 
   local today_utc=""
   today_utc="$(date -u +%Y-%m-%d)"
@@ -2924,7 +4369,7 @@ cmd_next() {
   next_num="$(compute_next_sub "${super_num}")"
   if [[ "${next_num}" != "NONE" ]]; then
     local open_blockers=""
-    open_blockers="$(get_open_blockers "${next_num}")"
+    open_blockers="$(get_open_blockers "${next_num}" "true")"
     if [[ -n "${open_blockers}" ]]; then
       warn "Head-of-queue sub-issue #${next_num} has open blocked_by dependencies: ${open_blockers}"
     fi
@@ -2933,10 +4378,25 @@ cmd_next() {
 }
 
 cmd_start_sub() {
-  (( $# == 3 )) || usage_err "start-sub requires <super_num> <sub_num> <slug>."
+  (( $# >= 3 )) || usage_err "start-sub requires <super_num> <sub_num> <slug> [--no-require-issue-type]."
   local super_num="$1"
   local sub_num="$2"
   local slug="$3"
+  shift 3
+
+  local require_issue_type="true"
+  while (( $# > 0 )); do
+    case "$1" in
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
+        ;;
+      *)
+        usage_err "Unknown argument for start-sub: $1"
+        ;;
+    esac
+  done
+
   validate_pos_int "${super_num}" "super-issue number"
   validate_pos_int "${sub_num}" "sub-issue number"
   validate_slug "${slug}"
@@ -2959,24 +4419,20 @@ cmd_start_sub() {
     die "Cannot start sub-issue #${sub_num}: blocked by open issue(s): ${open_blockers}."
   fi
 
+  # Ensure super-issue is blocked-by this sub-issue before starting work.
+  add_blocked_by_dependency "${super_num}" "${sub_num}"
+
   local epic_branch="" sub_branch=""
   epic_branch="$(resolve_epic_branch "${super_num}")"
   sync_branch_from_origin "${epic_branch}"
 
   sub_branch="issue/${sub_num}-${slug}"
-  if ! gh issue develop "${sub_num}" --base "${epic_branch}" --name "${sub_branch}" --checkout >&2; then
-    warn "'gh issue develop' failed for #${sub_num}; falling back to local git branch checkout."
-    if git show-ref --verify --quiet "refs/heads/${sub_branch}"; then
-      git checkout "${sub_branch}" >&2
-    elif git show-ref --verify --quiet "refs/remotes/origin/${sub_branch}"; then
-      git checkout -b "${sub_branch}" "origin/${sub_branch}" >&2
-    else
-      git checkout -b "${sub_branch}" "${epic_branch}" >&2
-    fi
-  fi
+  ensure_linked_branch "${sub_num}" "${epic_branch}" "${sub_branch}" "true"
 
-  assign_self_impl "${super_num}"
-  assign_self_impl "${sub_num}"
+  assign_default_impl "${super_num}"
+  assign_default_impl "${sub_num}"
+  verify_or_repair_issue_type "${super_num}" "super" "" "${require_issue_type}"
+  verify_or_repair_issue_type "${sub_num}" "sub" "" "${require_issue_type}"
 
   local super_status="" super_status_lc=""
   super_status="$(get_issue_status_name "${super_num}")"
@@ -2990,7 +4446,7 @@ cmd_start_sub() {
 }
 
 cmd_open_leaf_pr() {
-  (( $# >= 3 )) || usage_err "open-leaf-pr requires <super_num> <sub_num> \"<conventional_title>\" [\"<body>\"] [--draft]."
+  (( $# >= 3 )) || usage_err "open-leaf-pr requires <super_num> <sub_num> \"<conventional_title>\" [\"<body>\"] [--draft] [--no-require-issue-type]."
   local super_num="$1"
   local sub_num="$2"
   local title="$3"
@@ -3003,10 +4459,15 @@ cmd_open_leaf_pr() {
   fi
 
   local is_draft="false"
+  local require_issue_type="true"
   while (( $# > 0 )); do
     case "$1" in
       --draft)
         is_draft="true"
+        shift
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
         shift
         ;;
       *)
@@ -3029,18 +4490,29 @@ cmd_open_leaf_pr() {
     die "Current branch '${cur_branch}' must match 'issue/${sub_num}-<kebab-slug>'."
   fi
 
+  # Enforce super-issue blocked-by sub-issue, assignees, and Issue Types on super & sub.
+  add_blocked_by_dependency "${super_num}" "${sub_num}"
+  verify_or_repair_assignee "${super_num}"
+  verify_or_repair_assignee "${sub_num}"
+  verify_or_repair_issue_type "${super_num}" "super" "" "${require_issue_type}"
+  verify_or_repair_issue_type "${sub_num}" "sub" "" "${require_issue_type}"
+
   local epic_branch="" full_body=""
   epic_branch="$(resolve_epic_branch "${super_num}")"
   full_body="$(ensure_pr_body_refs "${body}" "${super_num}" "Implements" "${sub_num}")"
 
+  # Ensure the sub-issue branch is linked in the sub-issue's Development setting BEFORE pushing.
+  ensure_linked_branch "${sub_num}" "${epic_branch}" "${cur_branch}" "false"
+
   git push -u origin HEAD >&2
 
+  resolve_default_assignee
   local -a pr_args=(
     --base "${epic_branch}"
     --head "${cur_branch}"
     --title "${title}"
     --body "${full_body}"
-    --assignee "@me"
+    --assignee "${DEFAULT_ASSIGNEE}"
   )
   if [[ "${is_draft}" == "true" ]]; then
     pr_args+=(--draft)
@@ -3050,6 +4522,7 @@ cmd_open_leaf_pr() {
   pr_url="$(gh pr create "${pr_args[@]}")"
   pr_num="$(basename "${pr_url}")"
   validate_pos_int "${pr_num}" "created leaf PR number"
+  verify_or_repair_assignee "${pr_num}"
 
   # Immediately link PR to sub-issue Development sidebar while open.
   link_dev_impl "${sub_num}" "${pr_num}"
@@ -3064,7 +4537,7 @@ cmd_open_leaf_pr() {
 }
 
 cmd_complete_sub() {
-  (( $# >= 3 )) || usage_err "complete-sub requires <super_num> <sub_num> <pr_num> [--effort High|Medium|Low] [--merge-method rebase|squash] [--compute-cost] [--cost-json <path|->] [--cost-text <str>]."
+  (( $# >= 3 )) || usage_err "complete-sub requires <super_num> <sub_num> <pr_num> [--effort High|Medium|Low] [--merge-method rebase|squash] [--compute-cost] [--cost-json <path|->] [--cost-text <str>] [--no-require-issue-type]."
   local super_num="$1"
   local sub_num="$2"
   local pr_num="$3"
@@ -3075,6 +4548,7 @@ cmd_complete_sub() {
   local compute_cost="false"
   local cost_json_path=""
   local cost_text=""
+  local require_issue_type="true"
   while (( $# > 0 )); do
     case "$1" in
       --effort)
@@ -3102,6 +4576,10 @@ cmd_complete_sub() {
         cost_text="$2"
         compute_cost="true"
         shift 2
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
         ;;
       *)
         usage_err "Unknown argument for complete-sub: $1"
@@ -3142,7 +4620,12 @@ cmd_complete_sub() {
   ensure_clean_and_authed
   resolve_repo
 
-  assign_self_impl "${pr_num}"
+  assign_default_impl "${pr_num}"
+  verify_or_repair_assignee "${sub_num}"
+  verify_or_repair_assignee "${super_num}"
+  add_blocked_by_dependency "${super_num}" "${sub_num}"
+  verify_or_repair_issue_type "${super_num}" "super" "" "${require_issue_type}"
+  verify_or_repair_issue_type "${sub_num}" "sub" "" "${require_issue_type}"
   watch_pr_checks "${pr_num}"
 
   # Ensure Development link exists BEFORE merging PR.
@@ -3173,7 +4656,7 @@ cmd_complete_sub() {
 }
 
 cmd_open_final_pr() {
-  (( $# >= 2 )) || usage_err "open-final-pr requires <super_num> \"<conventional_title>\" [\"<body>\"] [--draft]."
+  (( $# >= 2 )) || usage_err "open-final-pr requires <super_num> \"<conventional_title>\" [\"<body>\"] [--draft] [--no-require-issue-type]."
   local super_num="$1"
   local title="$2"
   shift 2
@@ -3185,10 +4668,15 @@ cmd_open_final_pr() {
   fi
 
   local is_draft="false"
+  local require_issue_type="true"
   while (( $# > 0 )); do
     case "$1" in
       --draft)
         is_draft="true"
+        shift
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
         shift
         ;;
       *)
@@ -3209,19 +4697,34 @@ cmd_open_final_pr() {
     die "Cannot open final PR for super-issue #${super_num}: open sub-issues remain (next: #${head_num})."
   fi
 
+  # Reconcile super-issue blocked-by ALL sub-issues and verify zero open blockers remain.
+  sync_super_blockers_impl "${super_num}"
+  verify_zero_open_blockers "${super_num}" "open final PR"
+  verify_or_repair_assignee "${super_num}"
+  verify_or_repair_issue_type "${super_num}" "super" "" "${require_issue_type}"
+
   local epic_branch="" def_br="" full_body=""
   epic_branch="$(resolve_epic_branch "${super_num}")"
   def_br="$(default_branch)"
   full_body="$(ensure_pr_body_refs "${body}" "${super_num}" "Closes" "${super_num}")"
 
+  if ! verify_linked_branch_quiet "${super_num}" "${epic_branch}"; then
+    if ! git ls-remote --exit-code --heads origin "${epic_branch}" >/dev/null 2>&1; then
+      ensure_linked_branch "${super_num}" "${def_br}" "${epic_branch}" "false"
+    else
+      warn "Remote branch 'origin/${epic_branch}' already exists unlinked on GitHub (createLinkedBranch cannot retroactively link an existing remote branch); enforcing Development linkage explicitly via addCloseIssueReferences on the final PR."
+    fi
+  fi
+
   git push -u origin "${epic_branch}" >&2
 
+  resolve_default_assignee
   local -a pr_args=(
     --base "${def_br}"
     --head "${epic_branch}"
     --title "${title}"
     --body "${full_body}"
-    --assignee "@me"
+    --assignee "${DEFAULT_ASSIGNEE}"
   )
   if [[ "${is_draft}" == "true" ]]; then
     pr_args+=(--draft)
@@ -3231,8 +4734,9 @@ cmd_open_final_pr() {
   pr_url="$(gh pr create "${pr_args[@]}")"
   pr_num="$(basename "${pr_url}")"
   validate_pos_int "${pr_num}" "created final PR number"
+  verify_or_repair_assignee "${pr_num}"
 
-  # Link PR to super-issue Development sidebar while open.
+  # Always explicitly link final PR to super-issue Development sidebar and verify.
   link_dev_impl "${super_num}" "${pr_num}"
 
   if [[ "${is_draft}" != "true" ]]; then
@@ -3243,7 +4747,7 @@ cmd_open_final_pr() {
 }
 
 cmd_complete_epic() {
-  (( $# >= 2 )) || usage_err "complete-epic requires <super_num> <pr_num> [--effort High|Medium|Low] [--merge-method rebase|squash] [--compute-cost] [--cost-json <path|->] [--cost-text <str>]."
+  (( $# >= 2 )) || usage_err "complete-epic requires <super_num> <pr_num> [--effort High|Medium|Low] [--merge-method rebase|squash] [--compute-cost] [--cost-json <path|->] [--cost-text <str>] [--no-require-issue-type]."
   local super_num="$1"
   local pr_num="$2"
   shift 2
@@ -3253,6 +4757,7 @@ cmd_complete_epic() {
   local compute_cost="false"
   local cost_json_path=""
   local cost_text=""
+  local require_issue_type="true"
   while (( $# > 0 )); do
     case "$1" in
       --effort)
@@ -3280,6 +4785,10 @@ cmd_complete_epic() {
         cost_text="$2"
         compute_cost="true"
         shift 2
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
         ;;
       *)
         usage_err "Unknown argument for complete-epic: $1"
@@ -3319,7 +4828,19 @@ cmd_complete_epic() {
   ensure_clean_and_authed
   resolve_repo
 
-  assign_self_impl "${pr_num}"
+  local head_num=""
+  head_num="$(compute_next_sub "${super_num}")"
+  if [[ "${head_num}" != "NONE" ]]; then
+    die "Cannot complete super-issue #${super_num}: open sub-issues remain (next: #${head_num})."
+  fi
+
+  # Reconcile super-issue blocked-by ALL sub-issues and verify zero open blockers remain BEFORE merging.
+  sync_super_blockers_impl "${super_num}"
+  verify_zero_open_blockers "${super_num}" "complete super-issue"
+
+  assign_default_impl "${pr_num}"
+  verify_or_repair_assignee "${super_num}"
+  verify_or_repair_issue_type "${super_num}" "super" "" "${require_issue_type}"
   watch_pr_checks "${pr_num}"
 
   # Ensure Development link exists BEFORE merging PR.
@@ -3347,6 +4868,241 @@ cmd_complete_epic() {
 
   sync_branch_from_origin "${def_br}"
   info "Completed super-issue #${super_num} via PR #${pr_num} (${merge_method}-merged into '${def_br}')."
+}
+
+cmd_sync_super_blockers() {
+  (( $# == 1 )) || usage_err "sync-super-blockers requires exactly <super_num>."
+  local super_num="$1"
+  validate_pos_int "${super_num}" "super-issue number"
+  sync_super_blockers_impl "${super_num}"
+  printf 'OK: Super-issue #%s is blocked-by all same-repo sub-issues.\n' "${super_num}"
+}
+
+cmd_infer_type() {
+  (( $# >= 1 )) || usage_err "infer-type requires <super|sub> --title <title> [--body <body> | --body-file <path>]."
+  local role="$1"
+  shift
+  validate_issue_role_arg "${role}"
+
+  local title=""
+  local body=""
+  local body_set="false"
+  local body_file=""
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --title)
+        (( $# >= 2 )) || usage_err "--title requires a value."
+        title="$2"
+        shift 2
+        ;;
+      --body)
+        (( $# >= 2 )) || usage_err "--body requires a value."
+        body="$2"
+        body_set="true"
+        shift 2
+        ;;
+      --body-file)
+        (( $# >= 2 )) || usage_err "--body-file requires a path or '-'."
+        body_file="$2"
+        shift 2
+        ;;
+      *)
+        usage_err "Unknown argument for infer-type: $1"
+        ;;
+    esac
+  done
+
+  [[ -n "${title}" ]] || usage_err "infer-type requires a non-empty --title."
+  if [[ "${body_set}" == "true" && -n "${body_file}" ]]; then
+    usage_err "Cannot specify both --body and --body-file for infer-type."
+  fi
+  if [[ -n "${body_file}" ]]; then
+    if [[ "${body_file}" == "-" ]]; then
+      body="$(cat)"
+    else
+      if [[ ! -r "${body_file}" ]]; then
+        die "Body file not found or unreadable: '${body_file}'."
+      fi
+      body="$(cat "${body_file}")"
+    fi
+  fi
+
+  resolve_repo
+  load_repo_capabilities
+  if ! has_enabled_issue_types; then
+    die_no_enabled_issue_types
+  fi
+
+  local inferred=""
+  inferred="$(infer_issue_type "${role}" "${title}" "${body}")"
+  printf '%s\n' "${inferred}"
+}
+
+cmd_ensure_type() {
+  (( $# >= 1 )) || usage_err "ensure-type requires <issue_num> [--role super|sub] [--type <Name|auto>] [--no-require-issue-type]."
+  local issue_num="$1"
+  shift
+
+  local role=""
+  local desired_type="auto"
+  local require_issue_type="true"
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --role)
+        (( $# >= 2 )) || usage_err "--role requires 'super' or 'sub'."
+        role="$2"
+        shift 2
+        ;;
+      --type)
+        (( $# >= 2 )) || usage_err "--type requires a value (<Name|auto>)."
+        desired_type="$2"
+        shift 2
+        ;;
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
+        ;;
+      *)
+        usage_err "Unknown argument for ensure-type: $1"
+        ;;
+    esac
+  done
+
+  validate_pos_int "${issue_num}" "issue number"
+  if [[ -n "${role}" ]]; then
+    validate_issue_role_arg "${role}"
+  fi
+  validate_issue_type_arg "${desired_type}"
+
+  verify_or_repair_issue_type "${issue_num}" "${role}" "${desired_type}" "${require_issue_type}"
+  local final_type=""
+  final_type="$(get_issue_type_name "${issue_num}")"
+  if [[ -n "${final_type}" ]]; then
+    printf '%s\n' "${final_type}"
+  else
+    printf 'NONE\n'
+  fi
+}
+
+cmd_set_type() {
+  (( $# >= 2 )) || usage_err "set-type requires <issue_num> <Name> [--no-require-issue-type]."
+  local issue_num="$1"
+  local requested_type="$2"
+  shift 2
+
+  local require_issue_type="true"
+  while (( $# > 0 )); do
+    case "$1" in
+      --no-require-issue-type)
+        require_issue_type="false"
+        shift
+        ;;
+      *)
+        usage_err "Unknown argument for set-type: $1"
+        ;;
+    esac
+  done
+
+  set_type_impl "${issue_num}" "${requested_type}" "${require_issue_type}"
+}
+
+cmd_link_branch() {
+  (( $# >= 2 )) || usage_err "link-branch requires <issue_num> (<branch_name> [base_ref] | --branch <b1> [--branch <b2> ...]) [--base <base_branch>] [--checkout]."
+  local issue_num="$1"
+  shift
+
+  local -a branches=()
+  local seen_branches="|"
+  local used_branch_flag="false"
+  local base_branch=""
+  local do_checkout="false"
+
+  while (( $# > 0 )); do
+    case "$1" in
+      --branch)
+        (( $# >= 2 )) || usage_err "--branch requires a branch name."
+        [[ -n "$2" ]] || die "Branch name cannot be empty."
+        used_branch_flag="true"
+        if [[ "${seen_branches}" != *"|$2|"* ]]; then
+          seen_branches+="$2|"
+          branches+=("$2")
+        fi
+        shift 2
+        ;;
+      --base)
+        (( $# >= 2 )) || usage_err "--base requires a branch name."
+        base_branch="$2"
+        shift 2
+        ;;
+      --checkout)
+        do_checkout="true"
+        shift
+        ;;
+      --*)
+        usage_err "Unknown argument for link-branch: $1"
+        ;;
+      *)
+        if (( ${#branches[@]} == 0 )) && [[ "${used_branch_flag}" == "false" ]]; then
+          [[ -n "$1" ]] || die "Branch name cannot be empty."
+          seen_branches+="$1|"
+          branches+=("$1")
+          shift
+        elif (( ${#branches[@]} == 1 )) && [[ "${used_branch_flag}" == "false" && -z "${base_branch}" ]]; then
+          base_branch="$1"
+          shift
+        else
+          usage_err "Unexpected positional argument for link-branch: $1 (use repeated --branch <name> to link multiple branches)."
+        fi
+        ;;
+    esac
+  done
+
+  validate_pos_int "${issue_num}" "issue number"
+  if (( ${#branches[@]} == 0 )); then
+    usage_err "link-branch requires at least one branch name (positional or via --branch)."
+  fi
+  if (( ${#branches[@]} > 10 )); then
+    die "Cannot link ${#branches[@]} branches to issue #${issue_num}: GitHub limits Development links to 10 items per issue."
+  fi
+  if (( ${#branches[@]} > 1 )) && [[ "${do_checkout}" == "true" ]]; then
+    usage_err "--checkout can only be used when linking a single branch."
+  fi
+
+  gh auth status >/dev/null
+  resolve_repo
+
+  local br="" eff_base="" parent_num="" parent_checked="false" cached_epic_branch="" cached_def_branch=""
+  local issue_branch_re='^issue/([1-9][0-9]*)-[a-z0-9]+(-[a-z0-9]+)*$'
+  for br in "${branches[@]}"; do
+    eff_base="${base_branch}"
+    if [[ -z "${eff_base}" ]]; then
+      if [[ "${br}" =~ ${issue_branch_re} ]]; then
+        if [[ "${parent_checked}" == "false" ]]; then
+          parent_checked="true"
+          parent_num="$(gh api "repos/${REPO_NWO}/issues/${issue_num}/parent" --jq '.number // ""' 2>/dev/null || true)"
+          if [[ "${parent_num}" =~ ^[1-9][0-9]*$ ]]; then
+            cached_epic_branch="$(resolve_epic_branch "${parent_num}")"
+          fi
+        fi
+        if [[ -n "${cached_epic_branch}" ]]; then
+          eff_base="${cached_epic_branch}"
+        else
+          if [[ -z "${cached_def_branch}" ]]; then
+            cached_def_branch="$(default_branch)"
+          fi
+          eff_base="${cached_def_branch}"
+        fi
+      else
+        if [[ -z "${cached_def_branch}" ]]; then
+          cached_def_branch="$(default_branch)"
+        fi
+        eff_base="${cached_def_branch}"
+      fi
+    fi
+    ensure_linked_branch "${issue_num}" "${eff_base}" "${br}" "${do_checkout}"
+  done
 }
 
 cmd_record_cost() {
@@ -3437,13 +5193,22 @@ case "${cmd}" in
   complete-epic)
     cmd_complete_epic "$@"
     ;;
+  assign-default)
+    (( $# == 1 )) || usage_err "assign-default requires exactly <num>."
+    assign_default_impl "$1"
+    ;;
   assign-self)
     (( $# == 1 )) || usage_err "assign-self requires exactly <num>."
     assign_self_impl "$1"
     ;;
+  infer-type)
+    cmd_infer_type "$@"
+    ;;
+  ensure-type)
+    cmd_ensure_type "$@"
+    ;;
   set-type)
-    (( $# == 2 )) || usage_err "set-type requires <issue_num> <Task|Bug|Feature>."
-    set_type_impl "$1" "$2"
+    cmd_set_type "$@"
     ;;
   set-status)
     (( $# == 2 )) || usage_err "set-status requires <issue_num> <status>."
@@ -3457,13 +5222,18 @@ case "${cmd}" in
     (( $# == 2 )) || usage_err "set-effort requires <issue_num> <High|Medium|Low>."
     set_effort_impl "$1" "$2"
     ;;
+  sync-super-blockers)
+    cmd_sync_super_blockers "$@"
+    ;;
   link)
     (( $# == 3 )) || usage_err "link requires <issue_num> <blocked-by|blocking|relates-to> <target_num>."
     apply_link "$1" "$2" "$3"
     ;;
+  link-branch)
+    cmd_link_branch "$@"
+    ;;
   link-dev)
-    (( $# == 2 )) || usage_err "link-dev requires <issue_num> <pr_num>."
-    link_dev_impl "$1" "$2"
+    link_dev_impl "$@"
     ;;
   record-cost)
     cmd_record_cost "$@"
