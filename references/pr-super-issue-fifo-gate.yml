@@ -52,7 +52,7 @@ jobs:
           DEFAULT_BRANCH="${DEFAULT_BRANCH:-main}"
           git fetch --no-tags --depth=1 origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
 
-      - name: Validate linked Super-Issue, labels, and queue order (P0..Pn, FIFO)
+      - name: Validate Super-Issue, Sub-Issues, Types, Blockers, Dev Links & Queue Order (P0..Pn, FIFO)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
@@ -67,10 +67,15 @@ jobs:
           fi
           # Probe validator capabilities so upgrade PRs running an older origin/${DEFAULT_BRANCH}
           # validator do not fail on newly introduced CLI flags before merge.
+          # On current validators all 4 governance gates (assignees, repo-enabled Issue Types,
+          # super-issue blocked-by all sub-issues, and Development PR/branch links) are ON by default.
           HELP_OUT="$(python3 -B -E "${VALIDATOR}" validate-pr --help 2>&1 || true)"
           EXTRA_ARGS=()
           if grep -q -- '--require-issue-type' <<< "${HELP_OUT}"; then
             EXTRA_ARGS+=(--require-issue-type)
+          fi
+          if grep -q -- '--require-super-blocked-by' <<< "${HELP_OUT}"; then
+            EXTRA_ARGS+=(--require-super-blocked-by)
           fi
           if grep -q -- '--allow-non-epic-prs' <<< "${HELP_OUT}"; then
             EXTRA_ARGS+=(--allow-non-epic-prs)
