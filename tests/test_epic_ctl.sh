@@ -473,10 +473,11 @@ case "${sub}" in
         else
           : > "${MOCK_STATE_DIR}/type_${num}"
         fi
+        if [[ "${created_assignee}" == @* ]]; then
+          echo "HTTP 422: Validation Failed: invalid '@'-prefixed assignee '${created_assignee}'" >&2
+          exit 1
+        fi
         if [[ "${MOCK_CREATE_DROP_ASSIGNEE:-0}" != "1" && -n "${created_assignee}" ]]; then
-          if [[ "${created_assignee}" == "@me" ]]; then
-            created_assignee="tester"
-          fi
           printf '%s\n' "${created_assignee}" > "${MOCK_STATE_DIR}/assignees_${num}"
         else
           : > "${MOCK_STATE_DIR}/assignees_${num}"
@@ -644,10 +645,11 @@ case "${sub}" in
         if [[ -n "${pr_head}" ]]; then
           printf '%s' "${pr_head}" > "${MOCK_STATE_DIR}/pr_head_${num}"
         fi
+        if [[ "${created_assignee}" == @* ]]; then
+          echo "HTTP 422: Validation Failed: invalid '@'-prefixed assignee '${created_assignee}'" >&2
+          exit 1
+        fi
         if [[ "${MOCK_CREATE_DROP_ASSIGNEE:-0}" != "1" && -n "${created_assignee}" ]]; then
-          if [[ "${created_assignee}" == "@me" ]]; then
-            created_assignee="tester"
-          fi
           printf '%s\n' "${created_assignee}" > "${MOCK_STATE_DIR}/assignees_${num}"
         else
           : > "${MOCK_STATE_DIR}/assignees_${num}"
@@ -794,7 +796,9 @@ case "${sub}" in
         echo "gh: Resource not accessible by integration (HTTP 403)" >&2
         exit 1
       fi
-      if [[ "${include_headers}" == "true" && -n "${MOCK_OAUTH_SCOPES:-}" ]]; then
+      if [[ -n "${MOCK_API_USER_JSON:-}" ]]; then
+        emit_json "${MOCK_API_USER_JSON}" "${jq_filter}"
+      elif [[ "${include_headers}" == "true" && -n "${MOCK_OAUTH_SCOPES:-}" ]]; then
         printf 'HTTP/2.0 200 OK\r\nX-Oauth-Scopes: %s\r\n\r\n{"login":"tester"}\n' "${MOCK_OAUTH_SCOPES}"
       else
         emit_json '{"login":"tester"}' "${jq_filter}"
@@ -851,7 +855,7 @@ case "${sub}" in
             emit_json '{"data":{"repository":{"owner":{"id":"O_ORG_1","__typename":"Organization","login":"acme"},"issueFields":{"nodes":[{"name":"Priority"},{"name":"Effort"},{"name":"Start date"}]}}}}' "${jq_filter}"
             ;;
           user_owner)
-            emit_json '{"data":{"repository":{"owner":{"id":"U_USER_1","__typename":"User","login":"ncouture"},"issueFields":{"nodes":[]}}}}' "${jq_filter}"
+            emit_json '{"data":{"repository":{"owner":{"id":"U_USER_1","__typename":"User","login":"demo-user"},"issueFields":{"nodes":[]}}}}' "${jq_filter}"
             ;;
           *)
             echo "Unknown MOCK_OWNER_FIELDS_MODE=${of_mode}" >&2
@@ -1211,6 +1215,10 @@ case "${sub}" in
     if [[ "${endpoint}" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)/assignees$ ]]; then
       iss_num="${BASH_REMATCH[1]}"
       req_user="${fields["assignees[]"]:-}"
+      if [[ "${req_user}" == @* ]]; then
+        echo "HTTP 422: Validation Failed: invalid '@'-prefixed assignee '${req_user}'" >&2
+        exit 1
+      fi
       if [[ -n "${req_user}" && ",${MOCK_ASSIGN_DROP_USERS:-}," != *",${req_user},"* ]]; then
         printf '%s\n' "${req_user}" >> "${MOCK_STATE_DIR}/assignees_${iss_num}"
       fi
@@ -1381,6 +1389,7 @@ reset_state() {
   unset MOCK_BLOCKED_BY_RATE_LIMIT || true
   unset MOCK_BLOCKED_BY_GET_FAIL || true
   unset MOCK_API_USER_403 || true
+  unset MOCK_API_USER_JSON || true
   unset MOCK_GET_ISSUE_FAIL || true
   unset MOCK_GET_ISSUE_FAIL_ON_SECOND || true
   unset MOCK_DEV_LINK_BATCH_FAIL_ONCE || true
@@ -1641,7 +1650,7 @@ assert_eq "1" "${post12_count}" "idempotent pre-check avoids duplicate POST on l
 pass "link rejects security-alert, enforces sibling FIFO inversion, and applies valid REST/GraphQL links"
 
 # ------------------------------------------------------------------------------
-# 6. create-super validates slug, assigns @me, sets fields & status AFTER create
+# 6. create-super validates slug, assigns resolved default user, sets fields & status AFTER create
 # ------------------------------------------------------------------------------
 reset_state
 for bad_slug in "UpperCase" "has_underscore" "-leading" "trailing-" "double--dash"; do
@@ -1685,8 +1694,8 @@ assert_contains "${log_txt}" "--type | Bug" "create-super honors --type Bug"
 assert_contains "${log_txt}" "value=Urgent" "create-super honors --priority-field Urgent"
 assert_contains "${log_txt}" "addRelatesTo" "create-super honors --relates-to"
 assert_contains "${log_txt}" "statusId=PS_BACKLOG" "create-super sets Backlog status"
-assert_log_order "gh | issue | create" "statusId=PS_BACKLOG" "Backlog status MUST be set AFTER gh issue create --assignee @me"
-pass "create-super validates slug, assigns @me, sets Type/Priority/Start date, and sets Todo/Backlog after creation"
+assert_log_order "gh | issue | create" "statusId=PS_BACKLOG" "Backlog status MUST be set AFTER gh issue create with resolved --assignee"
+pass "create-super validates slug, assigns resolved default user, sets Type/Priority/Start date, and sets Todo/Backlog after creation"
 
 # ------------------------------------------------------------------------------
 # 7. add-sub: parent guard, P0..Pn validation, no P0-P2 clobber, P3+ create, Priority map, links
@@ -1967,7 +1976,7 @@ rm -f "${WORK_DIR}/untracked.tmp"
 printf '1' > "${STATE_DIR}/checks_retry_101"
 run_ctl complete-sub 10 11 101 --effort Medium 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
-assert_contains "${log_txt}" "repos/acme/demo/issues/101/assignees" "complete-sub assigns @me to PR"
+assert_contains "${log_txt}" "repos/acme/demo/issues/101/assignees" "complete-sub assigns resolved default user to PR"
 assert_contains "${log_txt}" "gh | pr | checks | 101 | --watch" "complete-sub watches checks"
 assert_contains "${log_txt}" "gh | pr | merge | 101 | --rebase | --delete-branch" "complete-sub defaults to --rebase"
 assert_contains "${log_txt}" "addCloseIssueReferences" "complete-sub ensures Development link before merge"
@@ -2035,7 +2044,7 @@ assert_contains "${log_txt}" "statusId=PS_INREV" "open-final-pr transitions supe
 : > "${GH_LOG}"
 run_ctl complete-epic 10 105 --effort High 2>"${TMP_ROOT}/err"
 log_txt="$(cat "${GH_LOG}")"
-assert_contains "${log_txt}" "repos/acme/demo/issues/105/assignees" "complete-epic assigns @me to PR"
+assert_contains "${log_txt}" "repos/acme/demo/issues/105/assignees" "complete-epic assigns resolved default user to PR"
 assert_contains "${log_txt}" "gh | pr | merge | 105 | --rebase | --delete-branch" "complete-epic defaults to --rebase"
 assert_contains "${log_txt}" "fieldName=Effort | -f | value=High" "complete-epic sets rollup Effort"
 assert_contains "${log_txt}" "statusId=PS_DONE" "complete-epic transitions super-issue to Done"
@@ -2494,7 +2503,7 @@ mkdir -p "${MULTI_DIR}"
   cd "${MULTI_DIR}"
   git init -b main >/dev/null 2>&1
   git remote add origin "git@github.com:stormvault/github-epic"
-  git remote add original-origin "git@github.com:ncouture/github-epic"
+  git remote add original-origin "git@github.com:fork-owner/github-epic"
 )
 : > "${GH_LOG}"
 rm -f "${STATE_DIR}/seen_gh_repo.log"
@@ -3414,5 +3423,77 @@ if git -C "${WORK_DIR}" show-ref --verify --quiet "refs/heads/epic/10-branch-cle
   exit 1
 fi
 pass "complete-sub and complete-epic switch off PR branch before merge and clean up residual local branches"
+
+# ------------------------------------------------------------------------------
+# 25. Authenticated username hardening, GITHUB_TOKEN preflight, and '@'-handle rejection
+# ------------------------------------------------------------------------------
+reset_state
+
+# 25a. preflight under GITHUB_TOKEN (403 on 'gh api user') succeeds when CODEOWNERS defines an assignable owner
+commit_codeowners ".github/CODEOWNERS" "* @ci-owner\n"
+out="$(MOCK_API_USER_403=1 run_ctl preflight 2>"${TMP_ROOT}/err")"
+err="$(cat "${TMP_ROOT}/err")"
+assert_contains "${out}" "OK: Preflight passed" "preflight succeeds under GITHUB_TOKEN 403 when CODEOWNERS has assignable owner"
+assert_contains "${err}" "Authenticated GitHub user unavailable via 'gh api user'" "preflight warns about non-user token under 403"
+assert_contains "${err}" "Default assignee: @ci-owner (default CODEOWNER from .github/CODEOWNERS)" "preflight resolves CODEOWNERS default assignee under 403"
+
+# 25b. preflight under GITHUB_TOKEN (403 on 'gh api user') WITHOUT CODEOWNERS fails closed with actionable guidance
+reset_state
+rc=0
+MOCK_API_USER_403=1 run_ctl preflight >/dev/null 2>"${TMP_ROOT}/err" || rc=$?
+err="$(cat "${TMP_ROOT}/err")"
+if (( rc == 0 )); then fail "preflight must fail closed under GITHUB_TOKEN 403 without CODEOWNERS"; exit 1; fi
+assert_contains "${err}" "gh api user" "preflight 403 error cites gh api user"
+assert_contains "${err}" "gh auth login" "preflight 403 error provides gh auth login guidance"
+assert_contains "${err}" "CODEOWNERS" "preflight 403 error provides CODEOWNERS guidance"
+
+# 25c. resolve_login rejects empty, JSON null, literal 'null', whitespace, '@'-prefixed, and dynamic self-handle
+self_handle="$(printf '@%s' 'me')"
+for bad_user_json in '{}' '{"login":""}' '{"login":null}' '{"login":"null"}' '{"login":"bad user"}' '{"login":"@octocat"}' "{\"login\":\"${self_handle}\"}"; do
+  : > "${GH_LOG}"
+  rc=0
+  MOCK_API_USER_JSON="${bad_user_json}" run_ctl assign-self 42 >/dev/null 2>"${TMP_ROOT}/err" || rc=$?
+  err="$(cat "${TMP_ROOT}/err")"
+  if (( rc == 0 )); then fail "assign-self must reject invalid gh api user payload ${bad_user_json}"; exit 1; fi
+  assert_contains "${err}" "Invalid authenticated GitHub username" "invalid login payload ${bad_user_json} triggers actionable error"
+  assert_contains "${err}" "gh auth login" "invalid login error suggests gh auth login"
+  assert_contains "${err}" "CODEOWNERS" "invalid login error suggests CODEOWNERS"
+  assert_not_contains "$(cat "${GH_LOG}")" "repos/acme/demo/issues/42/assignees" "invalid login fails BEFORE POST assignees"
+done
+
+: > "${GH_LOG}"
+rc=0
+MOCK_API_USER_JSON="{\"login\":\"${self_handle}\"}" run_ctl create-super "feat: reject self handle" "reject-handle" >/dev/null 2>"${TMP_ROOT}/err" || rc=$?
+if (( rc == 0 )); then fail "create-super must reject dynamic self-handle from gh api user"; exit 1; fi
+assert_not_contains "$(cat "${GH_LOG}")" "gh | issue | create" "invalid self-handle fails BEFORE gh issue create"
+
+# 25d. assign-default fails closed with both dropped CODEOWNER and 403 details when fallback lookup fails
+reset_state
+commit_codeowners ".github/CODEOWNERS" "* @ci-owner\n"
+: > "${STATE_DIR}/assignees_46"
+rc=0
+MOCK_ASSIGN_DROP_USERS="ci-owner" MOCK_API_USER_403=1 run_ctl assign-default 46 >/dev/null 2>"${TMP_ROOT}/err" || rc=$?
+err="$(cat "${TMP_ROOT}/err")"
+if (( rc == 0 )); then fail "assign-default must fail closed when CODEOWNER drops and gh api user returns 403"; exit 1; fi
+assert_contains "${err}" "@ci-owner" "assign-default fail-closed error names dropped CODEOWNER"
+assert_contains "${err}" "gh api user" "assign-default fail-closed error explains failed gh api user fallback"
+assert_contains "${err}" "CODEOWNERS" "assign-default fail-closed error includes CODEOWNERS remediation"
+
+# 25e. Mock gh itself rejects any '@'-prefixed assignee on issue create, pr create, and REST assignees
+rc=0
+( cd "${WORK_DIR}" && gh issue create --title test --assignee "${self_handle}" >/dev/null 2>"${TMP_ROOT}/err" ) || rc=$?
+if (( rc == 0 )); then fail "mock gh issue create must reject '@'-prefixed assignee"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "HTTP 422" "mock gh issue create returns HTTP 422 for '@'-prefixed assignee"
+
+rc=0
+( cd "${WORK_DIR}" && gh pr create --title test --assignee "${self_handle}" >/dev/null 2>"${TMP_ROOT}/err" ) || rc=$?
+if (( rc == 0 )); then fail "mock gh pr create must reject '@'-prefixed assignee"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "HTTP 422" "mock gh pr create returns HTTP 422 for '@'-prefixed assignee"
+
+rc=0
+( cd "${WORK_DIR}" && gh api -X POST repos/acme/demo/issues/46/assignees -f "assignees[]=${self_handle}" >/dev/null 2>"${TMP_ROOT}/err" ) || rc=$?
+if (( rc == 0 )); then fail "mock gh api assignees must reject '@'-prefixed assignee"; exit 1; fi
+assert_contains "$(cat "${TMP_ROOT}/err")" "HTTP 422" "mock gh api assignees returns HTTP 422 for '@'-prefixed assignee"
+pass "authenticated username hardening, GITHUB_TOKEN preflight, dropped-CODEOWNER fail-closed, and '@'-handle rejection work cleanly"
 
 printf '\nAll %d test groups passed (%d failed).\n' "${PASS_COUNT}" "${FAIL_COUNT}"
