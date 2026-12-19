@@ -34,7 +34,7 @@ permissions:
 
 jobs:
   enforce-issue-hierarchy:
-    name: Super-Issue & Sub-Issue Guard (Labels & Anti-Nesting)
+    name: Super-Issue & Sub-Issue Guard (Labels, Types, Blockers & Links)
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -45,12 +45,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Enforce required sub-issue labels and block nested sub-issues
+      - name: Enforce super/sub-issue hierarchy, types, assignees, blockers & dev links
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
         run: |
+          # All 4 governance gates are ON by default (assignees, repo-enabled Issue Types,
+          # super-issue blocked-by all sub-issues, and Development branch/PR links).
+          # Keep --require-issue-type for backward compatibility during rolling upgrades.
           python3 -B -E tools/github_issue_governance.py enforce-issues \
             --repo "${GITHUB_REPOSITORY}" \
             --event-name "${GITHUB_EVENT_NAME}" \
