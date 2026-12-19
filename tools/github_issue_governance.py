@@ -90,7 +90,7 @@ class GitHubClient:
         base = api_url or os.environ.get("GITHUB_API_URL") or "https://api.github.com"
         self.api_url = base.rstrip("/")
         gql = graphql_url or (
-            None if api_url is not None else os.environ.get("GITHUB_GRAPHQL_URL")
+            None if api_url else os.environ.get("GITHUB_GRAPHQL_URL")
         )
         if gql:
             self.graphql_url = gql.rstrip("/")

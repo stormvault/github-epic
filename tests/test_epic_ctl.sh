@@ -667,8 +667,12 @@ case "${sub}" in
         echo "All checks were successful"
         ;;
       merge)
-        # Simulate remote merge by deleting current local feature branch if --delete-branch
-        # and advancing target branch if needed (kept simple; tests stay on clean repo).
+        # Record checked-out branch at merge time and optionally simulate remote-only
+        # branch deletion (e.g. git submodule/worktree where gh skips local delete).
+        git rev-parse --abbrev-ref HEAD > "${MOCK_STATE_DIR}/merge_head_branch" 2>/dev/null || true
+        if [[ -n "${MOCK_MERGE_DELETE_REMOTE_BRANCH:-}" && -n "${MOCK_ORIGIN_GIT:-}" ]]; then
+          git --git-dir="${MOCK_ORIGIN_GIT}" branch -D "${MOCK_MERGE_DELETE_REMOTE_BRANCH}" >/dev/null 2>&1 || true
+        fi
         exit 0
         ;;
       *)
@@ -1347,6 +1351,7 @@ export PATH="${FAKE_BIN}:${PATH}"
 export MOCK_STATE_DIR="${STATE_DIR}"
 export MOCK_GH_LOG="${GH_LOG}"
 export MOCK_REAL_JQ="${REAL_JQ}"
+export MOCK_ORIGIN_GIT="${ORIGIN_GIT}"
 export EPIC_CTL_NO_SLEEP=1
 
 PASS_COUNT=0
@@ -1388,6 +1393,7 @@ reset_state() {
   unset MOCK_PROJECT_ADD_STDERR || true
   unset MOCK_REQUIRE_REPO_SPEC || true
   unset MOCK_EMPTY_DEFAULT_BRANCH || true
+  unset MOCK_MERGE_DELETE_REMOTE_BRANCH || true
   unset GH_REPO || true
   unset EPIC_AUTO_ENABLE_FIELDS || true
   unset EPIC_PROJECT_NUMBER || true
@@ -3353,5 +3359,60 @@ assert_contains "$(cat "${TMP_ROOT}/err")" "mock GraphQL addCloseIssueReferences
 help_txt="$(run_ctl --help)"
 assert_contains "${help_txt}" "infer-type <super|sub> --title \"<title>\" [--body \"<body>\" | --body-file <path|->]" "usage documents --body-file <path|-> for infer-type"
 pass "verifier regressions: 422/#50/HTTP 500, GITHUB_TOKEN 403, fail-closed API reads, and link-dev error logging work cleanly"
+
+# ------------------------------------------------------------------------------
+# 24. complete-sub and complete-epic switch off PR head branch before merge and
+#     clean up residual local branches after remote pruning (submodule/worktree safe)
+# ------------------------------------------------------------------------------
+reset_state
+epic_num="$(run_ctl create-super "feat: branch cleanup epic" "branch-cleanup" "Cleanup test" 2>"${TMP_ROOT}/err")"
+assert_eq "10" "${epic_num}" "group 24 epic created"
+sub_num="$(run_ctl add-sub 10 P0 "fix: cleanup sub" "Sub cleanup" 2>"${TMP_ROOT}/err")"
+assert_eq "11" "${sub_num}" "group 24 sub created"
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"open","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+run_ctl start-sub 10 11 "cleanup-leaf" 2>"${TMP_ROOT}/err"
+assert_eq "issue/11-cleanup-leaf" "$(git -C "${WORK_DIR}" rev-parse --abbrev-ref HEAD)" "start-sub checks out leaf branch"
+
+(
+  cd "${WORK_DIR}"
+  printf 'leaf change\n' > leaf.txt
+  git add leaf.txt
+  git commit -m "fix: leaf change (#11)" >/dev/null 2>&1
+)
+leaf_pr="$(run_ctl open-leaf-pr 10 11 "fix: leaf change (#11)" "Leaf summary" 2>"${TMP_ROOT}/err")"
+assert_eq "101" "${leaf_pr}" "group 24 leaf PR opened"
+
+# Simulate submodule/worktree merge: remote leaf branch is deleted, mock gh skips local delete.
+rm -f "${STATE_DIR}/merge_head_branch"
+MOCK_MERGE_DELETE_REMOTE_BRANCH="issue/11-cleanup-leaf" run_ctl complete-sub 10 11 101 --effort Low 2>"${TMP_ROOT}/err"
+assert_eq "epic/10-branch-cleanup" "$(cat "${STATE_DIR}/merge_head_branch")" "complete-sub switches to epic branch BEFORE gh pr merge"
+assert_eq "epic/10-branch-cleanup" "$(git -C "${WORK_DIR}" rev-parse --abbrev-ref HEAD)" "complete-sub finishes on epic branch"
+if git -C "${WORK_DIR}" show-ref --verify --quiet "refs/heads/issue/11-cleanup-leaf"; then
+  fail "complete-sub must delete residual local leaf branch once origin ref is pruned"
+  exit 1
+fi
+
+# Close sub-issue #11 and verify complete-epic switches to main before merge and deletes local epic branch
+cat <<'JSON' > "${STATE_DIR}/sub_issues_10.json"
+[[{"id":10011,"number":11,"state":"closed","created_at":"2026-12-13T01:00:00Z","labels":[{"name":"P0"}]}]]
+JSON
+cat <<'JSON' > "${STATE_DIR}/blocked_by_10.json"
+[[{"id":10011,"number":11,"state":"closed","repository_url":"https://api.github.com/repos/acme/demo"}]]
+JSON
+final_pr="$(run_ctl open-final-pr 10 "feat: branch cleanup epic (#10)" "Final summary" 2>"${TMP_ROOT}/err")"
+assert_eq "102" "${final_pr}" "group 24 final PR opened"
+assert_eq "epic/10-branch-cleanup" "$(git -C "${WORK_DIR}" rev-parse --abbrev-ref HEAD)" "checked out on epic branch prior to complete-epic"
+
+rm -f "${STATE_DIR}/merge_head_branch"
+MOCK_MERGE_DELETE_REMOTE_BRANCH="epic/10-branch-cleanup" run_ctl complete-epic 10 102 --effort Low 2>"${TMP_ROOT}/err"
+assert_eq "main" "$(cat "${STATE_DIR}/merge_head_branch")" "complete-epic switches to default branch BEFORE gh pr merge"
+assert_eq "main" "$(git -C "${WORK_DIR}" rev-parse --abbrev-ref HEAD)" "complete-epic finishes on default branch"
+if git -C "${WORK_DIR}" show-ref --verify --quiet "refs/heads/epic/10-branch-cleanup"; then
+  fail "complete-epic must delete residual local epic branch once origin ref is pruned"
+  exit 1
+fi
+pass "complete-sub and complete-epic switch off PR branch before merge and clean up residual local branches"
 
 printf '\nAll %d test groups passed (%d failed).\n' "${PASS_COUNT}" "${FAIL_COUNT}"
